@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { BarChart3, ClipboardList, List, Settings } from 'lucide-react';
+import { BarChart3, ClipboardList, KeyRound, List, Settings } from 'lucide-react';
 import type {
   ActiveTab,
   ConnectionConfig,
@@ -9,8 +9,10 @@ import type {
 } from './types';
 import { DEFAULT_MASTER_CONFIG } from './data/defaultMaster';
 import {
+  cancelWorklog,
   fetchBootstrapData,
   loadConnectionConfig,
+  purgeCancelledWorklog,
   resetDemoData,
   saveConnectionConfig,
   saveLocalMaster,
@@ -39,27 +41,65 @@ export default function App() {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [syncWarning, setSyncWarning] = useState<string>('');
+  const [authRequired, setAuthRequired] = useState<boolean>(false);
+  const [keyInput, setKeyInput] = useState<string>('');
+  const [keyError, setKeyError] = useState<string>('');
+  const [unlocking, setUnlocking] = useState<boolean>(false);
 
   const syncWithBackend = async (conn: ConnectionConfig) => {
     setIsLoading(true);
     setSyncWarning('');
+    setAuthRequired(false);
     try {
       const data = await fetchBootstrapData(conn);
       setMode(data.mode);
       setMaster(data.master);
       setRecords(data.records);
     } catch (err) {
-      setSyncWarning(
-        err instanceof Error
-          ? `${err.message}（一時的にデモモードで表示しています）`
-          : '同期に失敗しました（一時的にデモモードで表示しています）'
-      );
-      const fallback = await fetchBootstrapData({ endpointUrl: '', accessKey: '' });
-      setMode('demo');
-      setMaster(fallback.master);
-      setRecords(fallback.records);
+      const msg = err instanceof Error ? err.message : '同期に失敗しました';
+      if (conn.endpointUrl && msg.includes('アクセスキー')) {
+        setAuthRequired(true);
+        setKeyError(conn.accessKey ? 'アクセスキーが一致しません。' : '');
+        setMode('demo');
+      } else {
+        setSyncWarning(`${msg}（一時的にデモモードで表示しています）`);
+        const fallback = await fetchBootstrapData({ endpointUrl: '', accessKey: '' });
+        setMode('demo');
+        setMaster(fallback.master);
+        setRecords(fallback.records);
+      }
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedKey = keyInput.trim();
+    if (!trimmedKey) {
+      setKeyError('合言葉（アクセスキー）を入力してください。');
+      return;
+    }
+    setUnlocking(true);
+    setKeyError('');
+    const nextConfig: ConnectionConfig = {
+      endpointUrl: connection.endpointUrl,
+      accessKey: trimmedKey,
+    };
+    try {
+      const data = await fetchBootstrapData(nextConfig);
+      saveConnectionConfig(nextConfig);
+      setConnection(nextConfig);
+      setMode(data.mode);
+      setMaster(data.master);
+      setRecords(data.records);
+      setAuthRequired(false);
+      setSyncWarning('');
+      setKeyInput('');
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : '接続に失敗しました。');
+    } finally {
+      setUnlocking(false);
     }
   };
 
@@ -120,6 +160,20 @@ export default function App() {
     const reset = resetDemoData();
     setMaster(reset.master);
     setRecords(reset.records);
+  };
+
+  const handleCancelRecord = async (requestId: string) => {
+    await cancelWorklog(connection, requestId);
+    setRecords((prev) =>
+      prev.map((r) => (r.requestId === requestId ? { ...r, status: 'cancelled' } : r))
+    );
+  };
+
+  const handlePurgeRecord = async (requestId: string) => {
+    await purgeCancelledWorklog(connection, requestId);
+    setRecords((prev) =>
+      prev.filter((r) => !(r.requestId === requestId && r.status === 'cancelled'))
+    );
   };
 
   const tabs: Array<{ id: ActiveTab; label: string; icon: typeof ClipboardList }> = [
@@ -187,14 +241,55 @@ export default function App() {
       {/* メインコンテンツ */}
       <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
         {syncWarning && (
-          <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900">
-            {syncWarning}
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900">
+            <span>{syncWarning}</span>
+            {syncWarning.includes('アクセスキー') && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('settings')}
+                className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+              >
+                アクセスキーを入力する
+              </button>
+            )}
           </div>
         )}
 
         {isLoading ? (
           <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
             マスタ設定と稼働データを読み込んでいます...
+          </div>
+        ) : authRequired ? (
+          <div className="mx-auto max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
+            <div className="mb-3 flex items-center gap-2 text-teal-800">
+              <KeyRound className="h-5 w-5" />
+              <h1 className="text-base font-bold">チーム合言葉（アクセスキー）を入力</h1>
+            </div>
+            <p className="mb-4 text-xs leading-relaxed text-slate-600">
+              チーム共有スプレッドシートへ接続するため、Slackで共有された合言葉（アクセスキー）を1回だけ入力してください。入力後はこのブラウザに保存され、次回からそのまま使えます。
+            </p>
+            <form onSubmit={handleUnlock} className="space-y-3">
+              <input
+                type="password"
+                value={keyInput}
+                onChange={(e) => setKeyInput(e.target.value)}
+                placeholder="合言葉（アクセスキー）を入力"
+                autoFocus
+                className="h-10 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-800 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
+              />
+              {keyError && (
+                <div className="rounded-lg bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                  {keyError}
+                </div>
+              )}
+              <button
+                type="submit"
+                disabled={unlocking}
+                className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-teal-700 px-4 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+              >
+                {unlocking ? '接続確認中...' : '接続する'}
+              </button>
+            </form>
           </div>
         ) : (
           <>
@@ -207,10 +302,18 @@ export default function App() {
                 workDate={workDate}
                 onChangeWorkDate={setWorkDate}
                 onSubmit={handleSubmit}
+                onCancelRequest={handleCancelRecord}
                 isSubmitting={isSubmitting}
               />
             )}
-            {activeTab === 'history' && <HistoryTab records={records} />}
+            {activeTab === 'history' && (
+              <HistoryTab
+                records={records}
+                currentMemberName={effectiveMember?.name || ''}
+                onCancelRequest={handleCancelRecord}
+                onPurgeRequest={handlePurgeRecord}
+              />
+            )}
             {activeTab === 'summary' && <SummaryTab records={records} />}
             {activeTab === 'settings' && (
               <SettingsTab

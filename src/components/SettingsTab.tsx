@@ -34,7 +34,7 @@ export function SettingsTab({
   const [savingConn, setSavingConn] = useState(false);
   const [connStatus, setConnStatus] = useState<string>('');
   const [connError, setConnError] = useState<string>('');
-  const [copiedLink, setCopiedLink] = useState<boolean>(false);
+  const [copiedType, setCopiedType] = useState<'none' | 'safe' | 'full'>('none');
 
   const [newMemberName, setNewMemberName] = useState('');
   const [newProjectName, setNewProjectName] = useState('');
@@ -192,26 +192,54 @@ export function SettingsTab({
             </span>
           </div>
           {endpointUrl.trim() && (
-            <button
-              type="button"
-              onClick={async () => {
-                const shareUrl = buildShareableConnectUrl({
-                  endpointUrl: endpointUrl.trim(),
-                  accessKey: accessKey.trim(),
-                });
-                try {
-                  await navigator.clipboard.writeText(shareUrl);
-                  setCopiedLink(true);
-                  setTimeout(() => setCopiedLink(false), 2500);
-                } catch {
-                  setConnStatus(`共有URL: ${shareUrl}`);
-                }
-              }}
-              className="inline-flex items-center gap-1.5 rounded-md border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-800 hover:bg-teal-100"
-            >
-              <Copy className="h-3.5 w-3.5" />
-              {copiedLink ? 'コピーしました' : 'チーム共有用ワンクリック接続URLをコピー'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const shareUrl = buildShareableConnectUrl(
+                    {
+                      endpointUrl: endpointUrl.trim(),
+                      accessKey: accessKey.trim(),
+                    },
+                    false
+                  );
+                  try {
+                    await navigator.clipboard.writeText(shareUrl);
+                    setCopiedType('safe');
+                    setTimeout(() => setCopiedType('none'), 2500);
+                  } catch {
+                    setConnStatus(`安全共有用URL: ${shareUrl}`);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-800 hover:bg-teal-100"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                {copiedType === 'safe' ? 'コピーしました' : '安全共有用URLをコピー（合言葉なし）'}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const shareUrl = buildShareableConnectUrl(
+                    {
+                      endpointUrl: endpointUrl.trim(),
+                      accessKey: accessKey.trim(),
+                    },
+                    true
+                  );
+                  try {
+                    await navigator.clipboard.writeText(shareUrl);
+                    setCopiedType('full');
+                    setTimeout(() => setCopiedType('none'), 2500);
+                  } catch {
+                    setConnStatus(`ワンクリックURL: ${shareUrl}`);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                {copiedType === 'full' ? 'コピーしました' : 'ワンクリック接続URLをコピー'}
+              </button>
+            </div>
           )}
         </div>
 

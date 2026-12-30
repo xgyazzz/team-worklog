@@ -27,7 +27,21 @@ export function absorbConnectionFromUrl(): ConnectionConfig | null {
   if (!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/i.test(endpoint)) {
     return null;
   }
-  const config: ConnectionConfig = { endpointUrl: endpoint, accessKey: key };
+  let resolvedKey = key;
+  if (!resolvedKey) {
+    try {
+      const existingRaw = localStorage.getItem(STORAGE_KEYS.connection);
+      if (existingRaw) {
+        const existing = JSON.parse(existingRaw) as Partial<ConnectionConfig>;
+        if ((existing.endpointUrl || '').trim() === endpoint && existing.accessKey) {
+          resolvedKey = existing.accessKey.trim();
+        }
+      }
+    } catch {
+      // ignore broken localStorage
+    }
+  }
+  const config: ConnectionConfig = { endpointUrl: endpoint, accessKey: resolvedKey };
   saveConnectionConfig(config);
   params.delete('endpoint');
   params.delete('key');
@@ -37,7 +51,10 @@ export function absorbConnectionFromUrl(): ConnectionConfig | null {
   return config;
 }
 
-export function buildShareableConnectUrl(config: ConnectionConfig): string {
+export function buildShareableConnectUrl(
+  config: ConnectionConfig,
+  includeKey = true
+): string {
   const base =
     typeof window !== 'undefined'
       ? `${window.location.origin}${window.location.pathname}`
@@ -46,7 +63,7 @@ export function buildShareableConnectUrl(config: ConnectionConfig): string {
   if (config.endpointUrl.trim()) {
     url.searchParams.set('endpoint', config.endpointUrl.trim());
   }
-  if (config.accessKey.trim()) {
+  if (includeKey && config.accessKey.trim()) {
     url.searchParams.set('key', config.accessKey.trim());
   }
   return url.toString();
@@ -207,6 +224,7 @@ export async function submitWorklog(
       memo: entry.memo,
       artifactUrl: entry.artifactUrl,
       dailyNote: payload.dailyNote,
+      status: 'active',
     }));
 
     const existing = loadLocalRecords();
@@ -223,9 +241,15 @@ export async function submitWorklog(
   }
 
   // GAS Web App へ text/plain で送信（CORS preflight を回避する定番方式）
+  const clientRequestId =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
   const body = JSON.stringify({
     action: 'submit',
     accessKey: connection.accessKey || '',
+    clientRequestId,
     payload,
   });
 
@@ -261,4 +285,70 @@ export async function submitWorklog(
     slackNotified: Boolean(json.slackNotified),
     addedRecords: json.addedRecords || [],
   };
+}
+
+export async function cancelWorklog(
+  connection: ConnectionConfig,
+  requestId: string
+): Promise<{ slackNotified: boolean }> {
+  if (!connection.endpointUrl) {
+    const existing = loadLocalRecords();
+    const updated = existing.map((r) =>
+      r.requestId === requestId ? { ...r, status: 'cancelled' as const } : r
+    );
+    saveLocalRecords(updated);
+    return { slackNotified: false };
+  }
+
+  const res = await fetch(connection.endpointUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'cancel',
+      accessKey: connection.accessKey || '',
+      requestId,
+    }),
+    redirect: 'follow',
+  });
+  if (!res.ok) {
+    throw new Error(`取り消しエラー (HTTP ${res.status})`);
+  }
+  const json = (await res.json()) as { ok: boolean; error?: string; slackNotified?: boolean };
+  if (!json.ok) {
+    throw new Error(json.error || '申請の取り消しに失敗しました');
+  }
+  return { slackNotified: Boolean(json.slackNotified) };
+}
+
+export async function purgeCancelledWorklog(
+  connection: ConnectionConfig,
+  requestId: string
+): Promise<{ deletedCount: number }> {
+  if (!connection.endpointUrl) {
+    const existing = loadLocalRecords();
+    const filtered = existing.filter(
+      (r) => !(r.requestId === requestId && r.status === 'cancelled')
+    );
+    saveLocalRecords(filtered);
+    return { deletedCount: existing.length - filtered.length };
+  }
+
+  const res = await fetch(connection.endpointUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'purge',
+      accessKey: connection.accessKey || '',
+      requestId,
+    }),
+    redirect: 'follow',
+  });
+  if (!res.ok) {
+    throw new Error(`完全削除エラー (HTTP ${res.status})`);
+  }
+  const json = (await res.json()) as { ok: boolean; error?: string; deletedCount?: number };
+  if (!json.ok) {
+    throw new Error(json.error || '取消済みデータの完全削除に失敗しました');
+  }
+  return { deletedCount: Number(json.deletedCount) || 0 };
 }

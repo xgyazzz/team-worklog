@@ -29,9 +29,9 @@ export function SummaryTab({ records }: SummaryTabProps) {
 
   const monthRecords = useMemo(
     () =>
-      targetMonth
-        ? records.filter((r) => r.workDate.startsWith(targetMonth))
-        : records,
+      records
+        .filter((r) => r.status !== 'cancelled')
+        .filter((r) => (targetMonth ? r.workDate.startsWith(targetMonth) : true)),
     [records, targetMonth]
   );
 

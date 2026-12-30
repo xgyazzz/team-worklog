@@ -108,3 +108,20 @@ export function getMonthStartIsoDate(isoDate: string): string {
 export function isSameYearMonth(dateA: string, dateB: string): boolean {
   return dateA.slice(0, 7) === dateB.slice(0, 7);
 }
+
+/**
+ * スプレッドシートの自動日付変換で返された文字列を HH:mm 形式に整える
+ */
+export function formatClockCell(raw: string): string {
+  const s = String(raw || '').replace(/^'/, '').trim();
+  if (!s) return '';
+  if (/^\d{1,2}:\d{2}$/.test(s)) {
+    const [h, m] = s.split(':');
+    return `${h.padStart(2, '0')}:${m}`;
+  }
+  const match = s.match(/\b(\d{2}):(\d{2}):\d{2}\s+GMT/);
+  if (match) {
+    return `${match[1]}:${match[2]}`;
+  }
+  return s;
+}

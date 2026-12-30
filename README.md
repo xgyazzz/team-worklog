@@ -43,11 +43,19 @@
 公開リポジトリとしての安全性を保つため、以下を徹底しています。
 
 - **機密情報の完全分離**：メンバー実名、Slack Webhook URL、スプレッドシートID、アクセスキーは一切コードに含めず、GASのスクリプトプロパティおよびスプレッドシート側で管理します。
-- **不正書き込み対策**：GASのスクリプトプロパティに `ACCESS_KEY` を設定することで、URLが漏れた場合でもキー不一致のリクエストを拒否できます。
+- **不正書き込み対策**：GASのスクリプトプロパティに `ACCESS_KEY` を設定することで、URLが漏れた場合でもキー不一致のリクエストを拒否できます。接続URL（`?endpoint=...`）と合言葉（`ACCESS_KEY`）を分けて共有するモード（初回のみ合言葉入力）にも対応しています。
+- **二重送信・同時書き込み対策**：GAS側の `LockService.getScriptLock()` + `SpreadsheetApp.flush()` による排他制御に加え、クライアント発行の `clientRequestId`（`CacheService` で10分間保持）による冪等性チェックと簡易レート制限を組み込んでいます。
+- **取消・削除の監査性**：「完全削除」を実行した場合も Slack へ通知を残し、選択中メンバー以外の申請を取消・削除しようとした場合は確認ダイアログで警告します。
 - **Slackメンション暴発防止**：`@channel` / `@here` / `<!everyone>` 等の文字列を送信前に無害化します。
 - **スプレッドシート数式インジェクション対策**：自由記述欄の先頭が `=`, `+`, `-`, `@` 等で始まる場合、安全な文字列としてエスケープして記録します。
 - **URLスキーム検証**：成果物URLは `http://` および `https://` のみ許可します。
-- **同時書き込み保護**：GAS側で `LockService` を利用し、複数メンバーの同時送信による行競合を防ぎます。
+- **HTTPセキュリティヘッダー**：`public/_headers` で `Referrer-Policy: no-referrer` 等を指定し、Cloudflare Pages 配信時に接続クエリが外部へ漏れないようにしています。
+
+---
+
+## 技術選定の理由（GAS + Google Sheets vs AWS / RDB）
+
+9名以下の小規模チームで「非エンジニアを含めてマスタ（タグ）や原本データをそのまま編集・閲覧でき、維持費ゼロかつクレカ紐付けなしでそのままチーム側へ引き継げること」を最優先したため、初期版ではサーバーレス構成（静的フロントエンド + GAS + Googleスプレッドシート）を採用しています。外部公開向けのマルチテナントSaaSへ発展させる場合は、Cloudflare Workers + D1 や Supabase + PostgreSQL への載せ替えを想定しています。
 
 ---
 
@@ -55,7 +63,20 @@
 
 - **Frontend**: React 19, TypeScript, Vite, Tailwind CSS v4, Lucide React
 - **Backend**: Google Apps Script (`gas/Code.gs`) + Google Sheets + Slack Incoming Webhook
-- **Testing / CI**: Vitest, GitHub Actions, GitHub Pages
+- **Hosting**: Cloudflare Pages（チーム本番運用推奨：`wrangler.jsonc` / `public/_headers` 同梱） / GitHub Pages（デモ公開）
+- **Testing / CI**: Vitest, GitHub Actions
+
+---
+
+## Cloudflare Pages への移行・本番公開手順（チーム運用向け）
+
+個人GitHubアカウントへの依存をなくし、チーム所有の環境で無料運用するための手順です。
+
+1. Cloudflare ダッシュボード（[Cloudflare Pages](https://dash.cloudflare.com/)）にチーム用アカウントでログインし、**Workers & Pages > Create > Pages > Connect to Git**（または **Direct Upload**）を選択します。
+2. リポジトリ（またはフォーク先）を指定し、ビルド設定を以下にします：
+   - **Build command**: `npm run build`
+   - **Build output directory**: `dist`
+3. 公開URL（例：`https://team-worklog.pages.dev/`）が発行されます。CLIから手動デプロイする場合は `npm run build && npx wrangler pages deploy dist` を実行します。
 
 ---
 

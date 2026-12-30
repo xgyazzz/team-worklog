@@ -48,6 +48,8 @@ export interface DraftEntry {
   artifactUrl: string;
 }
 
+export type RecordStatus = 'active' | 'cancelled';
+
 export interface WorklogRecord {
   requestId: string;
   submittedAt: string;
@@ -64,6 +66,7 @@ export interface WorklogRecord {
   memo: string;
   artifactUrl: string;
   dailyNote: string;
+  status?: RecordStatus;
 }
 
 export interface SubmitPayload {

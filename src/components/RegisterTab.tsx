@@ -21,7 +21,7 @@ import {
   isSameYearMonth,
   START_TIME_OPTIONS,
 } from '../utils/time';
-import { formatSlackMessage, isSafeHttpUrl } from '../utils/sanitize';
+import { isSafeHttpUrl } from '../utils/sanitize';
 
 interface RegisterTabProps {
   master: MasterConfig;
@@ -36,6 +36,7 @@ interface RegisterTabProps {
     slackNotified: boolean;
     mode: 'gas' | 'demo';
   }>;
+  onCancelRequest: (requestId: string) => Promise<void>;
   isSubmitting: boolean;
 }
 
@@ -47,6 +48,7 @@ export function RegisterTab({
   workDate,
   onChangeWorkDate,
   onSubmit,
+  onCancelRequest,
   isSubmitting,
 }: RegisterTabProps) {
   const activeMembers = useMemo(
@@ -116,6 +118,7 @@ export function RegisterTab({
     return records
       .filter(
         (r) =>
+          r.status !== 'cancelled' &&
           (r.memberId === selectedMember.id || r.memberName === selectedMember.name) &&
           isSameYearMonth(r.workDate, workDate)
       )
@@ -249,8 +252,8 @@ export function RegisterTab({
     }
   };
 
-  const previewText = useMemo(() => {
-    if (!selectedMember) return '';
+  const previewPayload = useMemo<SubmitPayload | null>(() => {
+    if (!selectedMember) return null;
     const list =
       draftEntries.length > 0
         ? draftEntries
@@ -273,8 +276,8 @@ export function RegisterTab({
               },
             ]
           : [];
-    if (list.length === 0) return '作業を追加するとSlack通知のプレビューが表示されます。';
-    return formatSlackMessage({
+    if (list.length === 0) return null;
+    return {
       memberId: selectedMember.id,
       memberName: selectedMember.name,
       workDate,
@@ -290,7 +293,7 @@ export function RegisterTab({
         memo: e.memo,
         artifactUrl: e.artifactUrl,
       })),
-    });
+    };
   }, [
     activeProjects,
     artifactUrl,
@@ -388,13 +391,30 @@ export function RegisterTab({
                 </div>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setLastSubmitted(null)}
-              className="text-xs font-medium text-teal-700 hover:underline"
-            >
-              閉じる
-            </button>
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!window.confirm(`申請ID ${lastSubmitted.requestId} を取り消しますか？`)) return;
+                  try {
+                    await onCancelRequest(lastSubmitted.requestId);
+                    setLastSubmitted(null);
+                  } catch (err) {
+                    setFormError(err instanceof Error ? err.message : '取り消しに失敗しました。');
+                  }
+                }}
+                className="rounded-md border border-rose-200 bg-white px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+              >
+                この申請を取り消す
+              </button>
+              <button
+                type="button"
+                onClick={() => setLastSubmitted(null)}
+                className="text-xs font-medium text-teal-700 hover:underline"
+              >
+                閉じる
+              </button>
+            </div>
           </div>
           <pre className="mt-3 overflow-x-auto rounded-lg border border-teal-200/80 bg-white p-3 text-xs leading-relaxed text-slate-700 whitespace-pre-wrap">
             {lastSubmitted.slackPreview}
@@ -757,13 +777,64 @@ export function RegisterTab({
         </div>
 
         {showPreview && (
-          <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3.5">
-            <div className="mb-1.5 text-xs font-semibold text-slate-600">
+          <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-4">
+            <div className="mb-2.5 text-xs font-semibold text-slate-600">
               Slack通知プレビュー（送信先：{master.slackChannelLabel}）
             </div>
-            <pre className="text-xs leading-relaxed text-slate-700 whitespace-pre-wrap">
-              {previewText}
-            </pre>
+            {!previewPayload ? (
+              <p className="text-xs text-slate-500">
+                作業を追加するとSlack通知のプレビューが表示されます。
+              </p>
+            ) : (
+              <div className="rounded-md bg-white p-3.5 shadow-xs border-l-4 border-[#2eb886]">
+                <div className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2 text-sm">
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">氏名</div>
+                    <div className="mt-0.5 text-slate-800">{previewPayload.memberName}</div>
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">日付</div>
+                    <div className="mt-0.5 text-slate-800">{previewPayload.workDate}</div>
+                  </div>
+                  {previewPayload.entries.map((e, idx) => (
+                    <div key={idx} className="contents">
+                      <div>
+                        <div className="text-xs font-bold text-slate-900">
+                          {previewPayload.entries.length > 1 ? `作業時間 (${idx + 1})` : '作業時間'}
+                        </div>
+                        <div className="mt-0.5 text-slate-800">
+                          {(Math.round((e.workMinutes / 60) * 100) / 100).toFixed(2)}h（
+                          {formatDurationJapanese(e.workMinutes)}）
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          {e.startTime}〜{e.endTime}
+                          {e.breakMinutes > 0 ? ` / 休憩${e.breakMinutes}分` : ''}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-xs font-bold text-slate-900">
+                          業務内容 {e.projectName}：{e.categoryName}
+                        </div>
+                        <div className="mt-0.5 text-slate-800">
+                          [{e.subcategoryName}] {e.memo}
+                        </div>
+                        {e.artifactUrl && (
+                          <div className="mt-0.5 truncate text-xs text-teal-700">
+                            {e.artifactUrl}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  {previewPayload.dailyNote && (
+                    <div className="sm:col-span-2">
+                      <div className="text-xs font-bold text-slate-900">今日の一言</div>
+                      <div className="mt-0.5 text-slate-800">{previewPayload.dailyNote}</div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </section>

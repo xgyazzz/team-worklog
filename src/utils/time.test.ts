@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   calcWorkMinutes,
   END_TIME_OPTIONS,
+  formatClockCell,
   formatDurationJapanese,
   formatMinutesToClock,
   isSameYearMonth,
@@ -42,5 +43,8 @@ describe('time utilities', () => {
     expect(formatDurationJapanese(135)).toBe('2時間15分');
     expect(isSameYearMonth('2026-12-01', '2026-12-29')).toBe(true);
     expect(isSameYearMonth('2026-11-30', '2026-12-01')).toBe(false);
+    expect(formatClockCell('19:00')).toBe('19:00');
+    expect(formatClockCell("'25:30")).toBe('25:30');
+    expect(formatClockCell('Sun Dec 31 1899 19:00:00 GMT+0900 (日本標準時)')).toBe('19:00');
   });
 });
