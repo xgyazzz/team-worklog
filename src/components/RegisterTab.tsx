@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Eye,
   Info,
@@ -17,11 +18,18 @@ import {
   formatDurationCompact,
   formatDurationJapanese,
   formatMinutesToClock,
-  getMonthStartIsoDate,
   isSameYearMonth,
   START_TIME_OPTIONS,
 } from '../utils/time';
 import { isSafeHttpUrl } from '../utils/sanitize';
+import {
+  buildOverlapSignature,
+  collectUnacknowledgedOverlaps,
+  findOverlappingWorklogs,
+  formatConflictLine,
+  isSameMember,
+  type OverlapConflict,
+} from '../utils/overlap';
 
 interface RegisterTabProps {
   master: MasterConfig;
@@ -34,6 +42,8 @@ interface RegisterTabProps {
     requestId: string;
     slackPreview: string;
     slackNotified: boolean;
+    notification?: string;
+    alreadyCancelled?: boolean;
     mode: 'gas' | 'demo';
   }>;
   onCancelRequest: (requestId: string) => Promise<void>;
@@ -89,6 +99,8 @@ export function RegisterTab({
     requestId: string;
     slackPreview: string;
     slackNotified: boolean;
+    notification?: string;
+    alreadyCancelled?: boolean;
     mode: 'gas' | 'demo';
   } | null>(null);
 
@@ -109,7 +121,7 @@ export function RegisterTab({
   );
 
   const selectedMember = useMemo(
-    () => activeMembers.find((m) => m.id === selectedMemberId) || activeMembers[0],
+    () => activeMembers.find((m) => m.id === selectedMemberId),
     [activeMembers, selectedMemberId]
   );
 
@@ -119,7 +131,7 @@ export function RegisterTab({
       .filter(
         (r) =>
           r.status !== 'cancelled' &&
-          (r.memberId === selectedMember.id || r.memberName === selectedMember.name) &&
+          isSameMember(r, selectedMember) &&
           isSameYearMonth(r.workDate, workDate)
       )
       .reduce((sum, r) => sum + r.workMinutes, 0);
@@ -129,6 +141,38 @@ export function RegisterTab({
     () => draftEntries.reduce((sum, e) => sum + e.workMinutes, 0),
     [draftEntries]
   );
+
+  const currentOverlaps = useMemo(() => {
+    if (!selectedMember || !durationCheck.valid) return [];
+    return findOverlappingWorklogs({
+      workDate,
+      startMinutes,
+      endMinutes,
+      member: selectedMember,
+      records,
+      draftEntries,
+    });
+  }, [selectedMember, durationCheck.valid, workDate, startMinutes, endMinutes, records, draftEntries]);
+
+  const draftRowOverlapMap = useMemo(() => {
+    const map = new Map<string, OverlapConflict[]>();
+    if (!selectedMember) return map;
+    for (const item of draftEntries) {
+      const conflicts = findOverlappingWorklogs({
+        workDate,
+        startMinutes: item.startMinutes,
+        endMinutes: item.endMinutes,
+        member: selectedMember,
+        records,
+        draftEntries,
+        excludeDraftId: item.id,
+      });
+      if (conflicts.length > 0) {
+        map.set(item.id, conflicts);
+      }
+    }
+    return map;
+  }, [selectedMember, draftEntries, workDate, records]);
 
   const handleCategoryChange = (nextCatId: string) => {
     setCategoryId(nextCatId);
@@ -177,15 +221,50 @@ export function RegisterTab({
     };
   };
 
+  const confirmOverlapProceed = (
+    targetLabel: string,
+    lines: string[],
+    actionLabel: string
+  ): boolean => {
+    const previewLines = lines.slice(0, 4);
+    const extraCount = lines.length - previewLines.length;
+    const message = [
+      `${targetLabel}は、すでに記録されている作業と時間が重なっています。`,
+      '',
+      ...previewLines,
+      ...(extraCount > 0 ? [`・ほか ${extraCount}件`] : []),
+      '',
+      `並行作業などでこのまま${actionLabel}しますか？`,
+      '（時間を修正する場合は「キャンセル」を押してください）',
+    ].join('\n');
+    return window.confirm(message);
+  };
+
   const handleAddDraft = () => {
     setFormError('');
     const entry = buildCurrentFormEntry();
     if (!entry) return;
-    setDraftEntries((prev) => [...prev, entry]);
+    if (draftEntries.length >= 20) {
+      setFormError('1回の登録は20件までです。');
+      return;
+    }
+    let acknowledgedKeys: string[] | undefined;
+    if (selectedMember && currentOverlaps.length > 0) {
+      const rangeLabel = `${formatMinutesToClock(entry.startMinutes)}〜${formatMinutesToClock(entry.endMinutes)}`;
+      const lines = currentOverlaps.map((c) => formatConflictLine(c, workDate));
+      if (!confirmOverlapProceed(`選択した時間帯（${rangeLabel}）`, lines, 'リストに追加')) {
+        return;
+      }
+      acknowledgedKeys = currentOverlaps.map((c) =>
+        buildOverlapSignature(selectedMember.id, workDate, entry, c)
+      );
+    }
+    const nextEntry = acknowledgedKeys ? { ...entry, acknowledgedOverlapKeys: acknowledgedKeys } : entry;
+    setDraftEntries((prev) => [...prev, nextEntry]);
     setMemo('');
     setArtifactUrl('');
-    // 次の作業を入れやすいように開始時刻を前回の終了時刻へ自動スライド（24:00未満のとき）
-    if (endMinutes < 23 * 60 + 55) {
+    // 次の作業を入れやすいように開始時刻を前回の終了時刻へ自動スライド（28:00未満のとき）
+    if (endMinutes < 28 * 60) {
       setStartMinutes(endMinutes);
       setEndMinutes(Math.min(endMinutes + 60, 28 * 60));
     }
@@ -196,8 +275,12 @@ export function RegisterTab({
     setDraftEntries((prev) => prev.filter((item) => item.id !== id));
   };
 
-  const buildPayloadForSubmit = (): SubmitPayload | null => {
+  const buildPayloadForSubmit = (): { payload: SubmitPayload; entries: DraftEntry[] } | null => {
     setFormError('');
+    if (!workDate || draftEntries.length > 20) {
+      setFormError('対象日を選び、作業は1回20件以内で登録してください。');
+      return null;
+    }
     if (!selectedMember) {
       setFormError('メンバーを選択してください。');
       return null;
@@ -218,27 +301,42 @@ export function RegisterTab({
     }
 
     return {
-      memberId: selectedMember.id,
-      memberName: selectedMember.name,
-      workDate,
-      dailyNote: dailyNote.trim(),
-      entries: entriesToSend.map((e) => ({
-        projectName: e.projectName,
-        categoryName: e.categoryName,
-        subcategoryName: e.subcategoryName,
-        startTime: formatMinutesToClock(e.startMinutes),
-        endTime: formatMinutesToClock(e.endMinutes),
-        breakMinutes: e.breakMinutes,
-        workMinutes: e.workMinutes,
-        memo: e.memo,
-        artifactUrl: e.artifactUrl,
-      })),
+      entries: entriesToSend,
+      payload: {
+        memberId: selectedMember.id,
+        memberName: selectedMember.name,
+        workDate,
+        dailyNote: dailyNote.trim(),
+        entries: entriesToSend.map((e) => ({
+          projectId: e.projectId,
+          categoryId: e.categoryId,
+          subcategoryId: e.subcategoryId,
+          projectName: e.projectName,
+          categoryName: e.categoryName,
+          subcategoryName: e.subcategoryName,
+          startTime: formatMinutesToClock(e.startMinutes),
+          endTime: formatMinutesToClock(e.endMinutes),
+          breakMinutes: e.breakMinutes,
+          workMinutes: e.workMinutes,
+          memo: e.memo,
+          artifactUrl: e.artifactUrl,
+        })),
+      },
     };
   };
 
   const handleSubmit = async () => {
-    const payload = buildPayloadForSubmit();
-    if (!payload) return;
+    const built = buildPayloadForSubmit();
+    if (!built || !selectedMember) return;
+    const { payload, entries } = built;
+
+    const unackedLines = collectUnacknowledgedOverlaps(entries, selectedMember, workDate, records);
+    if (unackedLines.length > 0) {
+      if (!confirmOverlapProceed('登録しようとしている時間帯', unackedLines, '登録してSlack通知')) {
+        return;
+      }
+    }
+
     try {
       const result = await onSubmit(payload);
       setLastSubmitted(result);
@@ -260,6 +358,9 @@ export function RegisterTab({
         : memo.trim() && durationCheck.valid
           ? [
               {
+                projectId: effectiveProjectId,
+                categoryId: effectiveCategory?.id || "",
+                subcategoryId: effectiveSubcategoryId,
                 projectName:
                   activeProjects.find((p) => p.id === effectiveProjectId)?.name || '',
                 categoryName: effectiveCategory?.name || '',
@@ -283,6 +384,9 @@ export function RegisterTab({
       workDate,
       dailyNote: dailyNote.trim(),
       entries: list.map((e) => ({
+        projectId: e.projectId,
+        categoryId: e.categoryId,
+        subcategoryId: e.subcategoryId,
         projectName: e.projectName,
         categoryName: e.categoryName,
         subcategoryName: e.subcategoryName,
@@ -312,6 +416,13 @@ export function RegisterTab({
     workDate,
   ]);
 
+  const isLastSubmittedCancelled = useMemo(() => {
+    if (!lastSubmitted) return false;
+    if (lastSubmitted.alreadyCancelled) return true;
+    const matching = records.filter((r) => r.requestId === lastSubmitted.requestId);
+    return matching.length > 0 && matching.every((r) => r.status === 'cancelled');
+  }, [lastSubmitted, records]);
+
   const effectiveSummaryMinutes =
     draftEntries.length > 0
       ? draftTotalMinutes
@@ -321,7 +432,7 @@ export function RegisterTab({
 
   return (
     <div className="space-y-5">
-      {/* 上部バー：メンバー・対象日・今月の累計稼働 */}
+      {/* 上部バー：メンバー・対象日・対象月の累計稼働 */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="flex flex-wrap items-end gap-4">
           <div>
@@ -337,6 +448,7 @@ export function RegisterTab({
               onChange={(e) => onSelectMember(e.target.value)}
               className="h-10 min-w-[180px] rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 shadow-xs focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
             >
+              <option value="">自分の名前を選択</option>
               {activeMembers.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.name}
@@ -362,12 +474,12 @@ export function RegisterTab({
         </div>
 
         <div className="text-left sm:text-right">
-          <div className="text-xs font-medium text-slate-500">今月の累計稼働</div>
+          <div className="text-xs font-medium text-slate-500">対象月の累計稼働</div>
           <div className="text-2xl font-bold tracking-tight text-slate-900">
             {formatDurationJapanese(monthlyTotalMinutes)}
           </div>
           <div className="text-xs text-slate-400">
-            {getMonthStartIsoDate(workDate)} 〜 {workDate}
+            {workDate.slice(0, 7)}（月全体）
           </div>
         </div>
       </div>
@@ -380,33 +492,39 @@ export function RegisterTab({
               <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-teal-700" />
               <div>
                 <div className="font-semibold">
-                  稼働を登録しました（申請ID: {lastSubmitted.requestId}）
+                  {isLastSubmittedCancelled
+                    ? `この申請はすでに取消済みです（申請ID: ${lastSubmitted.requestId}）`
+                    : `稼働を登録しました（申請ID: ${lastSubmitted.requestId}）`}
                 </div>
                 <div className="mt-0.5 text-xs text-teal-800">
-                  {lastSubmitted.mode === 'demo'
-                    ? `デモモードのためブラウザ内に保存しました（本番GAS連携時は ${master.slackChannelLabel} へ自動通知されます）。`
-                    : lastSubmitted.slackNotified
-                      ? `スプレッドシートへ記録し、${master.slackChannelLabel} へ通知しました。`
-                      : 'スプレッドシートへ記録しました（Slack Webhook未設定のため通知はスキップ）。'}
+                  {isLastSubmittedCancelled
+                    ? '新しく記録する場合は、このままもう一度「登録してSlackへ通知」を押してください。'
+                    : lastSubmitted.mode === 'demo'
+                      ? `デモモードのためブラウザ内に保存しました（本番GAS連携時は ${master.slackChannelLabel} へ自動通知されます）。`
+                      : lastSubmitted.slackNotified
+                        ? `スプレッドシートへ記録し、${master.slackChannelLabel} へ通知しました。`
+                        : `登録済みです。Slack通知は「${lastSubmitted.notification || '未確認'}」です。再登録は不要です。`}
                 </div>
               </div>
             </div>
             <div className="flex items-center gap-3 shrink-0">
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!window.confirm(`申請ID ${lastSubmitted.requestId} を取り消しますか？`)) return;
-                  try {
-                    await onCancelRequest(lastSubmitted.requestId);
-                    setLastSubmitted(null);
-                  } catch (err) {
-                    setFormError(err instanceof Error ? err.message : '取り消しに失敗しました。');
-                  }
-                }}
-                className="rounded-md border border-rose-200 bg-white px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
-              >
-                この申請を取り消す
-              </button>
+              {!isLastSubmittedCancelled && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!window.confirm(`申請ID ${lastSubmitted.requestId} を取り消しますか？`)) return;
+                    try {
+                      await onCancelRequest(lastSubmitted.requestId);
+                      setLastSubmitted(null);
+                    } catch (err) {
+                      setFormError(err instanceof Error ? err.message : '取り消しに失敗しました。');
+                    }
+                  }}
+                  className="rounded-md border border-rose-200 bg-white px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                >
+                  この申請を取り消す
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setLastSubmitted(null)}
@@ -473,6 +591,12 @@ export function RegisterTab({
                       <div className="text-xs text-slate-400">
                         休憩 {formatDurationCompact(item.breakMinutes)}
                       </div>
+                      {draftRowOverlapMap.has(item.id) && (
+                        <div className="mt-1 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                          <AlertTriangle className="h-3 w-3" />
+                          時間重複あり
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 font-bold text-slate-900">
                       {formatDurationJapanese(item.workMinutes)}
@@ -620,7 +744,7 @@ export function RegisterTab({
               htmlFor="end-time"
               className="mb-1 block text-xs font-medium text-slate-500"
             >
-              終了（〜28:00）
+              終了（25:30は翌1:30）
             </label>
             <select
               id="end-time"
@@ -696,7 +820,7 @@ export function RegisterTab({
             <input
               id="work-memo"
               type="text"
-              value={memo}
+              maxLength={1000} value={memo}
               onChange={(e) => setMemo(e.target.value)}
               placeholder="例：集計画面の絞り込み機能実装と単体テスト追加"
               className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
@@ -712,13 +836,30 @@ export function RegisterTab({
             <input
               id="artifact-url"
               type="url"
-              value={artifactUrl}
+              maxLength={1500} value={artifactUrl}
               onChange={(e) => setArtifactUrl(e.target.value)}
               placeholder="https://..."
               className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
             />
           </div>
         </div>
+
+        {currentOverlaps.length > 0 && (
+          <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
+            <div className="flex items-center gap-1.5 font-semibold">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" />
+              <span>時間帯が重複しています（このまま追加・登録も可能です）</span>
+            </div>
+            <ul className="mt-1.5 space-y-0.5 pl-5 text-amber-800">
+              {currentOverlaps.slice(0, 3).map((c) => (
+                <li key={c.conflictKey}>{formatConflictLine(c, workDate)}</li>
+              ))}
+              {currentOverlaps.length > 3 && (
+                <li>・ほか {currentOverlaps.length - 3}件と重複しています</li>
+              )}
+            </ul>
+          </div>
+        )}
 
         {formError && (
           <div className="mt-3 flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
@@ -748,7 +889,7 @@ export function RegisterTab({
             <input
               id="daily-note"
               type="text"
-              value={dailyNote}
+              maxLength={500} value={dailyNote}
               onChange={(e) => setDailyNote(e.target.value)}
               placeholder="例：画面イメージの試作まで完了しました"
               className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"

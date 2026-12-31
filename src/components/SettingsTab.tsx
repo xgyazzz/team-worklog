@@ -1,63 +1,29 @@
 import { useState } from 'react';
 import {
-  CheckCircle2,
-  Copy,
-  Database,
   Plus,
-  RefreshCw,
   RotateCcw,
-  ShieldCheck,
   Tag,
 } from 'lucide-react';
-import type { ConnectionConfig, MasterConfig } from '../types';
-import { buildShareableConnectUrl } from '../services/worklogApi';
+import type { MasterConfig } from '../types';
+import { forgetConnection } from '../services/worklogApi';
 
 interface SettingsTabProps {
   mode: 'gas' | 'demo';
-  connection: ConnectionConfig;
   master: MasterConfig;
-  onSaveConnection: (config: ConnectionConfig) => Promise<void>;
   onUpdateLocalMaster: (next: MasterConfig) => void;
   onResetDemo: () => void;
 }
 
 export function SettingsTab({
   mode,
-  connection,
   master,
-  onSaveConnection,
   onUpdateLocalMaster,
   onResetDemo,
 }: SettingsTabProps) {
-  const [endpointUrl, setEndpointUrl] = useState(connection.endpointUrl);
-  const [accessKey, setAccessKey] = useState(connection.accessKey);
-  const [savingConn, setSavingConn] = useState(false);
-  const [connStatus, setConnStatus] = useState<string>('');
-  const [connError, setConnError] = useState<string>('');
-  const [copiedType, setCopiedType] = useState<'none' | 'safe' | 'full'>('none');
-
   const [newMemberName, setNewMemberName] = useState('');
   const [newProjectName, setNewProjectName] = useState('');
   const [selectedCatId, setSelectedCatId] = useState(master.categories[0]?.id || '');
   const [newSubName, setNewSubName] = useState('');
-
-  const handleSaveConn = async () => {
-    setSavingConn(true);
-    setConnError('');
-    setConnStatus('');
-    try {
-      await onSaveConnection({ endpointUrl: endpointUrl.trim(), accessKey: accessKey.trim() });
-      setConnStatus(
-        endpointUrl.trim()
-          ? 'GASバックエンドへ接続し、マスタと稼働履歴を同期しました。'
-          : 'デモモードへ切り替えました。'
-      );
-    } catch (err) {
-      setConnError(err instanceof Error ? err.message : '接続に失敗しました。');
-    } finally {
-      setSavingConn(false);
-    }
-  };
 
   const toggleMember = (id: string) => {
     onUpdateLocalMaster({
@@ -134,126 +100,16 @@ export function SettingsTab({
 
   return (
     <div className="space-y-6">
-      {/* GAS連携設定 */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-        <div className="mb-3 flex items-center gap-2">
-          <Database className="h-4 w-4 text-teal-700" />
-          <h2 className="text-sm font-bold text-slate-800">
-            Googleスプレッドシート / GAS 連携設定
-          </h2>
-        </div>
-        <p className="mb-4 text-xs leading-relaxed text-slate-500">
-          GAS WebアプリのURLを設定すると、スプレッドシートの「マスタ設定」シートからタグを自動読み込みし、登録内容をスプレッドシート記録＋Slack自動通知できます。空欄のままにするとデモモード（ブラウザ内保存）で動作します。
-        </p>
-
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
-          <div className="md:col-span-7">
-            <label className="mb-1 block text-xs font-medium text-slate-500">
-              GAS Webアプリ URL
-            </label>
-            <input
-              type="url"
-              value={endpointUrl}
-              onChange={(e) => setEndpointUrl(e.target.value)}
-              placeholder="https://script.google.com/macros/s/XXXX/exec"
-              className="h-10 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-800"
-            />
-          </div>
-          <div className="md:col-span-3">
-            <label className="mb-1 block text-xs font-medium text-slate-500">
-              共有アクセスキー（任意）
-            </label>
-            <input
-              type="password"
-              value={accessKey}
-              onChange={(e) => setAccessKey(e.target.value)}
-              placeholder="GAS側で設定した場合のみ"
-              className="h-10 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-800"
-            />
-          </div>
-          <div className="flex items-end md:col-span-2">
-            <button
-              type="button"
-              disabled={savingConn}
-              onClick={handleSaveConn}
-              className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-4 w-4 ${savingConn ? 'animate-spin' : ''}`} />
-              保存・同期
-            </button>
-          </div>
-        </div>
-
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-          <div className="flex items-center gap-1.5">
-            <ShieldCheck className="h-3.5 w-3.5 text-teal-700" />
-            <span>
-              接続URLとアクセスキーはお使いのブラウザ（localStorage）のみに保存され、GitHubや外部へ送信されません。
-            </span>
-          </div>
-          {endpointUrl.trim() && (
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={async () => {
-                  const shareUrl = buildShareableConnectUrl(
-                    {
-                      endpointUrl: endpointUrl.trim(),
-                      accessKey: accessKey.trim(),
-                    },
-                    false
-                  );
-                  try {
-                    await navigator.clipboard.writeText(shareUrl);
-                    setCopiedType('safe');
-                    setTimeout(() => setCopiedType('none'), 2500);
-                  } catch {
-                    setConnStatus(`安全共有用URL: ${shareUrl}`);
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 rounded-md border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-800 hover:bg-teal-100"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                {copiedType === 'safe' ? 'コピーしました' : '安全共有用URLをコピー（合言葉なし）'}
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  const shareUrl = buildShareableConnectUrl(
-                    {
-                      endpointUrl: endpointUrl.trim(),
-                      accessKey: accessKey.trim(),
-                    },
-                    true
-                  );
-                  try {
-                    await navigator.clipboard.writeText(shareUrl);
-                    setCopiedType('full');
-                    setTimeout(() => setCopiedType('none'), 2500);
-                  } catch {
-                    setConnStatus(`ワンクリックURL: ${shareUrl}`);
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                {copiedType === 'full' ? 'コピーしました' : 'ワンクリック接続URLをコピー'}
-              </button>
-            </div>
-          )}
-        </div>
-
-        {connStatus && (
-          <div className="mt-3 flex items-center gap-1.5 rounded-lg bg-teal-50 px-3 py-2 text-xs font-medium text-teal-800">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-            <span>{connStatus}</span>
-          </div>
-        )}
-        {connError && (
-          <div className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
-            {connError}
-          </div>
-        )}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 text-sm">
+        {mode === 'gas' ? <>
+          <p>タグは管理者がシートで編集します。取り消せるのはこのブラウザで登録した申請です。別端末や旧申請の取消・完全削除は管理者に依頼してください。</p>
+          <button className="mt-3 text-teal-800 underline" onClick={() => {
+            if (confirm('合言葉と選択した名前を消去します。編集中の内容も消えます。')) {
+              forgetConnection();
+              location.reload();
+            }
+          }}>合言葉と名前を消去する</button>
+        </> : 'デモ専用です。チームへの登録・通知は行いません。'}
       </section>
 
       {/* タグ・マスタ管理 */}
@@ -278,8 +134,8 @@ export function SettingsTab({
         </div>
         <p className="mb-4 text-xs text-slate-500">
           {mode === 'gas'
-            ? '本番運用では、Googleスプレッドシートの「マスタ設定」シートを直接編集すると、次回読み込み時に全メンバーの画面へ即反映されます（過去データの整合性を保つため、使わなくなったタグは「有効=FALSE」にする運用を推奨）。'
-            : 'デモモードではこの画面からタグの追加や表示ON/OFFを即座に試せます。本番GAS連携時はスプレッドシートの「マスタ設定」シートを編集するだけで全員の画面に反映されます。'}
+            ? '本番運用では、Googleスプレッドシートの「マスタ_」で始まるシートを直接編集すると、次回読み込み時に全メンバーの画面へ即反映されます（過去データの整合性を保つため、使わなくなったタグは「有効=FALSE」にする運用を推奨）。'
+            : 'デモモードではこの画面からタグの追加や表示ON/OFFを即座に試せます。本番GAS連携時はスプレッドシートの「マスタ_」で始まるシートを編集するだけで全員の画面に反映されます。'}
         </p>
 
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">

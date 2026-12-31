@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   calcWorkMinutes,
-  END_TIME_OPTIONS,
+  END_TIME_OPTIONS, START_TIME_OPTIONS, getTodayIsoDate,
   formatClockCell,
   formatDurationJapanese,
   formatMinutesToClock,
@@ -47,4 +47,11 @@ describe('time utilities', () => {
     expect(formatClockCell("'25:30")).toBe('25:30');
     expect(formatClockCell('Sun Dec 31 1899 19:00:00 GMT+0900 (日本標準時)')).toBe('19:00');
   });
+});
+
+it('allows late-night starts and uses the Tokyo business date', () => {
+  expect(START_TIME_OPTIONS.some(t => t.label === '25:30')).toBe(true);
+  expect(calcWorkMinutes(1530,1680,0).workMinutes).toBe(150);
+  expect(calcWorkMinutes(0,1680,0).valid).toBe(false);
+  expect(getTodayIsoDate(new Date('2026-12-31T15:01:00Z'))).toBe('2027-01-01');
 });

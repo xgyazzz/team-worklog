@@ -1,50 +1,109 @@
 import { useMemo, useState } from 'react';
-import { Download, Link as LinkIcon, RotateCcw, Trash2 } from 'lucide-react';
+import { Download, Link as LinkIcon, RotateCcw } from 'lucide-react';
 import type { WorklogRecord } from '../types';
 import { formatClockCell, formatDurationJapanese } from '../utils/time';
-import { sanitizeSpreadsheetCell } from '../utils/sanitize';
+import { isSafeHttpUrl, sanitizeSpreadsheetCell } from '../utils/sanitize';
+import {
+  extractSubcategoryOptions,
+  extractUniqueSorted,
+  filterHistoryRecords,
+  resolveEffectiveFilter,
+} from '../utils/history';
 
 interface HistoryTabProps {
   records: WorklogRecord[];
   currentMemberName?: string;
   onCancelRequest: (requestId: string) => Promise<void>;
-  onPurgeRequest: (requestId: string) => Promise<void>;
 }
 
 export function HistoryTab({
   records,
   currentMemberName,
   onCancelRequest,
-  onPurgeRequest,
 }: HistoryTabProps) {
   const [memberFilter, setMemberFilter] = useState<string>('ALL');
   const [projectFilter, setProjectFilter] = useState<string>('ALL');
+  const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+  const [subcategoryFilter, setSubcategoryFilter] = useState<string>('ALL');
   const [monthFilter, setMonthFilter] = useState<string>('');
   const [showCancelled, setShowCancelled] = useState<boolean>(true);
   const [busyId, setBusyId] = useState<string>('');
   const [actionError, setActionError] = useState<string>('');
 
   const members = useMemo(
-    () => Array.from(new Set(records.map((r) => r.memberName))).sort(),
+    () => extractUniqueSorted(records.map((r) => r.memberName)),
     [records]
   );
   const projects = useMemo(
-    () => Array.from(new Set(records.map((r) => r.projectName))).sort(),
+    () => extractUniqueSorted(records.map((r) => r.projectName)),
+    [records]
+  );
+  const categories = useMemo(
+    () => extractUniqueSorted(records.map((r) => r.categoryName)),
     [records]
   );
 
-  const filtered = useMemo(() => {
-    return records
-      .filter((r) => (showCancelled ? true : r.status !== 'cancelled'))
-      .filter((r) => (memberFilter === 'ALL' ? true : r.memberName === memberFilter))
-      .filter((r) => (projectFilter === 'ALL' ? true : r.projectName === projectFilter))
-      .filter((r) => (monthFilter ? r.workDate.startsWith(monthFilter) : true))
-      .sort((a, b) =>
-        b.workDate === a.workDate
-          ? b.submittedAt.localeCompare(a.submittedAt)
-          : b.workDate.localeCompare(a.workDate)
-      );
-  }, [records, memberFilter, projectFilter, monthFilter, showCancelled]);
+  const effectiveMemberFilter = useMemo(
+    () => resolveEffectiveFilter(memberFilter, members),
+    [memberFilter, members]
+  );
+  const effectiveProjectFilter = useMemo(
+    () => resolveEffectiveFilter(projectFilter, projects),
+    [projectFilter, projects]
+  );
+  const effectiveCategoryFilter = useMemo(
+    () => resolveEffectiveFilter(categoryFilter, categories),
+    [categoryFilter, categories]
+  );
+
+  const subcategories = useMemo(
+    () => extractSubcategoryOptions(records, effectiveCategoryFilter),
+    [records, effectiveCategoryFilter]
+  );
+
+  const effectiveSubcategoryFilter = useMemo(
+    () =>
+      categoryFilter !== effectiveCategoryFilter
+        ? 'ALL'
+        : resolveEffectiveFilter(subcategoryFilter, subcategories),
+    [categoryFilter, effectiveCategoryFilter, subcategoryFilter, subcategories]
+  );
+
+  const hasActiveFilters =
+    Boolean(monthFilter) ||
+    effectiveMemberFilter !== 'ALL' ||
+    effectiveProjectFilter !== 'ALL' ||
+    effectiveCategoryFilter !== 'ALL' ||
+    effectiveSubcategoryFilter !== 'ALL';
+
+  const resetFilters = () => {
+    setMonthFilter('');
+    setMemberFilter('ALL');
+    setProjectFilter('ALL');
+    setCategoryFilter('ALL');
+    setSubcategoryFilter('ALL');
+  };
+
+  const filtered = useMemo(
+    () =>
+      filterHistoryRecords(records, {
+        monthFilter,
+        memberFilter: effectiveMemberFilter,
+        projectFilter: effectiveProjectFilter,
+        categoryFilter: effectiveCategoryFilter,
+        subcategoryFilter: effectiveSubcategoryFilter,
+        showCancelled,
+      }),
+    [
+      records,
+      monthFilter,
+      effectiveMemberFilter,
+      effectiveProjectFilter,
+      effectiveCategoryFilter,
+      effectiveSubcategoryFilter,
+      showCancelled,
+    ]
+  );
 
   const activeFiltered = useMemo(
     () => filtered.filter((r) => r.status !== 'cancelled'),
@@ -71,26 +130,6 @@ export function HistoryTab({
       await onCancelRequest(record.requestId);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : '取り消しに失敗しました。');
-    } finally {
-      setBusyId('');
-    }
-  };
-
-  const handlePurge = async (record: WorklogRecord) => {
-    setActionError('');
-    const otherMemberNotice =
-      currentMemberName && record.memberName !== currentMemberName
-        ? `⚠️ 現在選択中の「${currentMemberName}」さんではなく、「${record.memberName}」さんの申請です。\n\n`
-        : '';
-    const ok = window.confirm(
-      `${otherMemberNotice}取消済みの申請（${record.requestId}）を一覧とスプレッドシートから完全に削除しますか？\n\n※ この操作は元に戻せません。`
-    );
-    if (!ok) return;
-    setBusyId(record.requestId);
-    try {
-      await onPurgeRequest(record.requestId);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : '完全削除に失敗しました。');
     } finally {
       setBusyId('');
     }
@@ -126,11 +165,11 @@ export function HistoryTab({
         formatClockCell(r.endTime),
         String(r.breakMinutes),
         String(r.workMinutes),
-        sanitizeSpreadsheetCell(r.memo),
-        sanitizeSpreadsheetCell(r.artifactUrl),
-        sanitizeSpreadsheetCell(r.dailyNote),
+        r.memo,
+        r.artifactUrl,
+        r.dailyNote,
       ]
-        .map((cell) => `"${String(cell).replace(/"/g, '""')}"`)
+        .map((cell) => `"${sanitizeSpreadsheetCell(String(cell)).replace(/"/g, '""')}"`)
         .join(',')
     );
     const bom = '\uFEFF';
@@ -147,26 +186,28 @@ export function HistoryTab({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-        <div className="flex flex-wrap items-end gap-3">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-500">
+        <div className="flex min-w-0 max-w-full flex-wrap items-end gap-3">
+          <div className="min-w-0 max-w-full">
+            <label htmlFor="history-month" className="mb-1 block text-xs font-medium text-slate-500">
               対象月
             </label>
             <input
+              id="history-month"
               type="month"
               value={monthFilter}
               onChange={(e) => setMonthFilter(e.target.value)}
-              className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-sm text-slate-800"
+              className="h-9 max-w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm text-slate-800"
             />
           </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-500">
+          <div className="min-w-0 max-w-full">
+            <label htmlFor="history-member" className="mb-1 block text-xs font-medium text-slate-500">
               メンバー
             </label>
             <select
-              value={memberFilter}
+              id="history-member"
+              value={effectiveMemberFilter}
               onChange={(e) => setMemberFilter(e.target.value)}
-              className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-sm text-slate-800"
+              className="h-9 max-w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm text-slate-800"
             >
               <option value="ALL">全員</option>
               {members.map((m) => (
@@ -176,19 +217,59 @@ export function HistoryTab({
               ))}
             </select>
           </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-500">
+          <div className="min-w-0 max-w-full">
+            <label htmlFor="history-project" className="mb-1 block text-xs font-medium text-slate-500">
               プロジェクト
             </label>
             <select
-              value={projectFilter}
+              id="history-project"
+              value={effectiveProjectFilter}
               onChange={(e) => setProjectFilter(e.target.value)}
-              className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-sm text-slate-800"
+              className="h-9 max-w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm text-slate-800"
             >
               <option value="ALL">すべて</option>
               {projects.map((p) => (
                 <option key={p} value={p}>
                   {p}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="min-w-0 max-w-full">
+            <label htmlFor="history-category" className="mb-1 block text-xs font-medium text-slate-500">
+              業務区分
+            </label>
+            <select
+              id="history-category"
+              value={effectiveCategoryFilter}
+              onChange={(e) => {
+                setCategoryFilter(e.target.value);
+                setSubcategoryFilter('ALL');
+              }}
+              className="h-9 max-w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm text-slate-800"
+            >
+              <option value="ALL">すべて</option>
+              {categories.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="min-w-0 max-w-full">
+            <label htmlFor="history-subcategory" className="mb-1 block text-xs font-medium text-slate-500">
+              作業詳細
+            </label>
+            <select
+              id="history-subcategory"
+              value={effectiveSubcategoryFilter}
+              onChange={(e) => setSubcategoryFilter(e.target.value)}
+              className="h-9 max-w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm text-slate-800"
+            >
+              <option value="ALL">すべて</option>
+              {subcategories.map((s) => (
+                <option key={s} value={s}>
+                  {s}
                 </option>
               ))}
             </select>
@@ -202,6 +283,15 @@ export function HistoryTab({
             />
             取消済を表示
           </label>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="h-9 cursor-pointer px-1 text-xs font-medium text-teal-700 hover:underline"
+            >
+              条件をクリア
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-4">
@@ -216,7 +306,7 @@ export function HistoryTab({
           <button
             type="button"
             onClick={handleExportCsv}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
             <Download className="h-3.5 w-3.5" />
             CSV出力
@@ -312,7 +402,7 @@ export function HistoryTab({
                       </td>
                       <td className={`px-4 py-3 ${isCancelled ? 'line-through' : 'text-slate-700'}`}>
                         <div>{r.memo}</div>
-                        {r.artifactUrl && (
+                        {r.artifactUrl && isSafeHttpUrl(r.artifactUrl) && (
                           <a
                             href={r.artifactUrl}
                             target="_blank"
@@ -325,22 +415,12 @@ export function HistoryTab({
                         )}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
-                        {isCancelled ? (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handlePurge(r)}
-                            className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            {isBusy ? '削除中...' : '完全削除'}
-                          </button>
-                        ) : (
+                        {isCancelled ? '取消済' : r.canCancel === false ? '管理者に依頼' : (
                           <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleCancel(r)}
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800 disabled:opacity-50"
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800 disabled:opacity-50"
                           >
                             <RotateCcw className="h-3.5 w-3.5" />
                             {isBusy ? '処理中...' : '取り消し'}

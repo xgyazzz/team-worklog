@@ -40,6 +40,7 @@ describe('security & formatting utilities', () => {
         dailyNote: '順調に進みました',
         entries: [
           {
+            projectId: 'pj_01', categoryId: 'cat_dev', subcategoryId: 'sub_dev_1',
             projectName: 'Webサービス改善',
             categoryName: '開発・実装',
             subcategoryName: 'フロントエンド実装',

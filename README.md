@@ -1,100 +1,150 @@
-# Team Worklog（チーム稼働登録・集計アプリ）
+# Team Worklog
 
-[![Deploy to GitHub Pages](https://github.com/xgyazzz/team-worklog/actions/workflows/deploy.yml/badge.svg)](https://github.com/xgyazzz/team-worklog/actions/workflows/deploy.yml)
+少人数チーム向けに、**「誰が・どのテーマに・何時間取り組んだか」をスマホやPCから1分ほどで記録・共有できる** サーバーレス稼働登録＆集計Webアプリです。  
+月額固定費0円・クレカ登録不要・非エンジニアでもスプレッドシートだけでマスタ編集や原本管理ができる設計にしています。
 
-**月額サーバー維持費ゼロ**で運用できる、チーム向けの稼働登録・Slack自動通知・Googleスプレッドシート自動集計Webアプリです。
-
-🔗 **公開デモ（ログイン不要・3秒で試せます）**: https://xgyazzz.github.io/team-worklog/
-
-> デモモードではブラウザ内（`localStorage`）にデータが保存されるため、アカウント登録や外部連携なしで全機能（稼働登録・Slack通知プレビュー・一覧・月間集計・タグ編集）を試せます。
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-0f766e?style=for-the-badge)](https://xgyazzz.github.io/team-worklog/)
+![React](https://img.shields.io/badge/React-19-20232a?style=flat-square&logo=react)
+![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178c6?style=flat-square&logo=typescript&logoColor=white)
+![Vite](https://img.shields.io/badge/Vite-6-646cff?style=flat-square&logo=vite&logoColor=white)
+![Tailwind CSS](https://img.shields.io/badge/Tailwind%20CSS-4-06b6d4?style=flat-square&logo=tailwindcss&logoColor=white)
+![Google Apps Script](https://img.shields.io/badge/GAS-Google%20Sheets-34a853?style=flat-square&logo=google-sheets&logoColor=white)
+![Vitest](https://img.shields.io/badge/Tests-35%20passed-16a34a?style=flat-square&logo=vitest&logoColor=white)
 
 ---
 
-## 解決する課題（Why）
+## 今すぐ試せるライブデモ（合言葉・ログイン不要）
 
-- **実績データの散逸防止**：無料版Slackは90日で過去ログが閲覧できなくなるため、原本データをGoogleスプレッドシートに蓄積しつつ、Slackを日々の進捗共有に活用する構成にしています。
-- **入力の手間を最小化**：開始・終了時刻（5分刻み・28:00の深夜作業対応）と休憩時間から実働時間を自動計算し、大区分→小区分の連動プルダウンで手入力を減らします。
-- **運用しながらタグを柔軟に変更**：メンバー・プロジェクト・業務区分（大区分／小区分）はスプレッドシートのマスタシートから動的に読み込むため、**コードを触らずにタグの追加・名称変更・非表示が可能**です。
+👉 **[https://xgyazzz.github.io/team-worklog/](https://xgyazzz.github.io/team-worklog/)**
+
+- **合言葉やログインなしでそのまま操作できます**（ダミーデータ入りのデモモードで起動します）。
+- デモモードではブラウザ内（`localStorage`）のみで動作し、外部サーバーやSlackへの送信は一切行われません。
+- 「稼働登録」「稼働一覧」「集計」「タグ・連携設定」の4タブすべてをその場でお試しいただけます。
+
+---
+
+## 背景・解決した課題（Why）
+
+少人数のプロジェクトチームでは、「誰がどの領域にどれくらい時間をかけているか」が曖昧になりやすく、体制調整や工数見積もりの判断材料が不足しがちでした。
+
+- **スプレッドシート直接入力** → スマホから入力しづらく、誤編集でシートが壊れやすい
+- **Googleフォーム** → 1日の複数作業のまとめ入力・Slack通知の事前プレビュー・その場での集計確認がやりにくい
+- **市販の勤怠ツール** → 月額費用やアカウント管理の負担が発生し、非エンジニア中心のチームへ引き継ぎにくい
+
+そこで、**「普段の入力は1分で完結するWeb UI、裏側の原本とマスタ管理は使い慣れたGoogleスプレッドシート、チーム共有はSlack自動通知」** という構成で自作しました。
+
+---
+
+## 画面イメージ
+
+### 1. 稼働登録（1件即送信 / まとめ送信・Slack通知プレビュー）
+![稼働登録画面](docs/images/demo-register.png)
+
+### 2. 集計（チーム全体 / 個人ごとのプロジェクト別・業務区分別・作業詳細別）
+![集計画面](docs/images/demo-summary.png)
+
+### 3. 稼働一覧（5軸絞り込み・有効合計・CSV出力・申請単位の取り消し）
+![稼働一覧画面](docs/images/demo-history.png)
+
+---
+
+## アーキテクチャ
+
+```mermaid
+flowchart LR
+  User["メンバー / 管理者<br/>(スマホ・PCブラウザ)"] -->|HTTPS| Pages["Cloudflare Pages<br/>(React + TypeScript + Vite)<br/>静的フロント / CSP・noindex"]
+  Pages -->|"POST JSON<br/>(合言葉・端末UUID・申請UUID)"| GAS["Google Apps Script<br/>(API・排他ロック・検証)"]
+  GAS <-->|"マスタ読込 / ログ書込"| Sheet["Googleスプレッドシート<br/>(マスタ4種 + 稼働ログ原本)"]
+  GAS -->|"ロック解除後に通知"| Slack["Slack Incoming Webhook<br/>(登録・取消カード通知)"]
+```
 
 ---
 
 ## 主な機能
 
-- **稼働登録**
-  - 1件ずつの即時送信・複数件をリストに追加してまとめて送信の両対応
-  - 開始・終了時刻（〜28:00）・休憩時間（0〜180分）からの実働自動計算
-  - 過去日を指定した遡り入力
-  - プロジェクト選択時の使い分けルール補足表示
-  - 大区分に連動した小区分プルダウン（例：「LLM検証・調整」→「回答採点・赤入れ・誤答分析」等）
-  - 成果物URL添付・今日の一言・送信前Slack通知プレビュー
-  - 選択中メンバーの今月累計稼働の自動表示
-- **稼働一覧・CSV出力**
-  - 対象月・メンバー・プロジェクト別の絞り込み表示とCSVダウンロード
-- **月間集計**
-  - メンバー別・プロジェクト別・業務区分別の稼働時間と構成比の可視化
-- **タグ・連携設定**
-  - GAS WebアプリURLと共有アクセスキー（任意）のブラウザ保存・同期
-  - デモモード上でのタグ追加・ON/OFF切替の即時テスト
+- **ストレスの少ない稼働登録**：メンバー名・対象日（過去日遡り可）・プロジェクト・業務区分・作業詳細・時刻（翌 `28:00` まで5分刻み対応）・休憩・作業メモ・成果物URLを入力して1分ほどで登録できます。
+- **1件即送信 ＆ 複数作業まとめ送信**：1件だけならそのまま送信でき、複数作業をリストに溜める場合は開始時刻が前回の終了時刻へ自動スライドします（1申請あたり最大20件）。
+- **個人別・タグ別の3階層集計**：月別／全期間のチーム合計に加え、メンバーで絞り込むと **「プロジェクト別」「業務区分別」「作業詳細（小区分）別」** の内訳と割合バーを一画面で確認できます。
+- **5軸絞り込み ＆ CSV出力**：稼働一覧で「対象月・メンバー・プロジェクト・業務区分・作業詳細・取消済表示」を組み合わせて絞り込み、Excelで文字化けしない UTF-8（BOM付き）CSVとしてダウンロードできます。
+- **再デプロイ不要のマスタ運用**：メンバー・プロジェクト・業務区分はスプレッドシート側のマスタシートを編集するだけで全メンバーの画面に即反映されます。
 
 ---
 
-## セキュリティ・プライバシー設計
+## 設計・セキュリティ・品質上の工夫
 
-公開リポジトリとしての安全性を保つため、以下を徹底しています。
-
-- **機密情報の完全分離**：メンバー実名、Slack Webhook URL、スプレッドシートID、アクセスキーは一切コードに含めず、GASのスクリプトプロパティおよびスプレッドシート側で管理します。
-- **不正書き込み対策**：GASのスクリプトプロパティに `ACCESS_KEY` を設定することで、URLが漏れた場合でもキー不一致のリクエストを拒否できます。接続URL（`?endpoint=...`）と合言葉（`ACCESS_KEY`）を分けて共有するモード（初回のみ合言葉入力）にも対応しています。
-- **二重送信・同時書き込み対策**：GAS側の `LockService.getScriptLock()` + `SpreadsheetApp.flush()` による排他制御に加え、クライアント発行の `clientRequestId`（`CacheService` で10分間保持）による冪等性チェックと簡易レート制限を組み込んでいます。
-- **取消・削除の監査性**：「完全削除」を実行した場合も Slack へ通知を残し、選択中メンバー以外の申請を取消・削除しようとした場合は確認ダイアログで警告します。
-- **Slackメンション暴発防止**：`@channel` / `@here` / `<!everyone>` 等の文字列を送信前に無害化します。
-- **スプレッドシート数式インジェクション対策**：自由記述欄の先頭が `=`, `+`, `-`, `@` 等で始まる場合、安全な文字列としてエスケープして記録します。
-- **URLスキーム検証**：成果物URLは `http://` および `https://` のみ許可します。
-- **HTTPセキュリティヘッダー**：`public/_headers` で `Referrer-Policy: no-referrer` 等を指定し、Cloudflare Pages 配信時に接続クエリが外部へ漏れないようにしています。
-
----
-
-## 技術選定の理由（GAS + Google Sheets vs AWS / RDB）
-
-9名以下の小規模チームで「非エンジニアを含めてマスタ（タグ）や原本データをそのまま編集・閲覧でき、維持費ゼロかつクレカ紐付けなしでそのままチーム側へ引き継げること」を最優先したため、初期版ではサーバーレス構成（静的フロントエンド + GAS + Googleスプレッドシート）を採用しています。外部公開向けのマルチテナントSaaSへ発展させる場合は、Cloudflare Workers + D1 や Supabase + PostgreSQL への載せ替えを想定しています。
+1. **コスト0円・引き継ぎ優先の技術選定**
+   - 本番フロントは個人アカウント依存を避けて Cloudflare Pages へ配置し、バックエンド＆DBはチーム用Googleアカウントのスプレッドシート＋GASで完結させています。
+2. **同時送信・二重送信への耐性**
+   - GAS側で `LockService` による排他ロックを行い、複数人の同時書き込みによる行崩れを防止しています。
+   - 申請ごとにフロントで発行した UUID（`clientRequestId`）と申請内容の SHA-256 ハッシュを原本へ記録し、通信断や連打による再送でも二重登録にならない冪等な設計にしています。
+   - Slack通知はスプレッドシート書き込み・ロック解除後に実行し、通知失敗時も稼働データを失わず専用列へ結果を記録します。
+3. **データ整合性（ID基準の集計）**
+   - 原本シートにプロジェクトID・大区分ID・小区分IDを保持し、途中でタグ名を変更しても過去分と自動で合算されるようにしています。使わなくなったタグは行削除せず `有効=FALSE` で非表示にする運用です。
+4. **セキュリティ対策**
+   - 合言葉（`ACCESS_KEY`・16文字以上必須）と Slack Webhook URL は GAS のスクリプトプロパティへ分離し、フロントコードやURLパラメータには一切載せない `POST` 送信に統一しています。
+   - ブラウザごとに生成した端末UUIDの SHA-256 ハッシュを照合値として保存し、アプリ上からの取り消しは登録した端末のみに限定しています。
+   - スプレッドシートの数式インジェクション対策（先頭 `= + - @` のエスケープ）、成果物URLの `http/https` 限定、Slackメンション（`@channel` 等）の無害化、`_headers` による `CSP` / `Referrer-Policy: no-referrer` / `X-Robots-Tag: noindex` を実装しています。
+5. **自動テスト**
+   - Vitest により、時刻計算・サニタイズ・集計ロジック・履歴フィルタ・APIクライアント・GASモックの計 **35テスト** を整備し、ビルドおよびGitHub Actionsのデプロイ前に自動実行しています。
 
 ---
 
 ## 技術スタック
 
-- **Frontend**: React 19, TypeScript, Vite, Tailwind CSS v4, Lucide React
-- **Backend**: Google Apps Script (`gas/Code.gs`) + Google Sheets + Slack Incoming Webhook
-- **Hosting**: Cloudflare Pages（チーム本番運用推奨：`wrangler.jsonc` / `public/_headers` 同梱） / GitHub Pages（デモ公開）
-- **Testing / CI**: Vitest, GitHub Actions
+| 層 | 技術 |
+| --- | --- |
+| フロントエンド | React 19, TypeScript 5.8, Vite 6, Tailwind CSS 4, lucide-react |
+| バックエンド / API | Google Apps Script (`gas/Code.gs`) |
+| データストア / 管理UI | Google スプレッドシート |
+| 通知連携 | Slack Incoming Webhook |
+| ホスティング / CI | Cloudflare Pages（本番）, GitHub Pages & GitHub Actions（デモ公開） |
+| テスト | Vitest |
 
 ---
 
-## Cloudflare Pages への移行・本番公開手順（チーム運用向け）
+## ローカルでの起動・テスト
 
-個人GitHubアカウントへの依存をなくし、チーム所有の環境で無料運用するための手順です。
-
-1. Cloudflare ダッシュボード（[Cloudflare Pages](https://dash.cloudflare.com/)）にチーム用アカウントでログインし、**Workers & Pages > Create > Pages > Connect to Git**（または **Direct Upload**）を選択します。
-2. リポジトリ（またはフォーク先）を指定し、ビルド設定を以下にします：
-   - **Build command**: `npm run build`
-   - **Build output directory**: `dist`
-3. 公開URL（例：`https://team-worklog.pages.dev/`）が発行されます。CLIから手動デプロイする場合は `npm run build && npx wrangler pages deploy dist` を実行します。
-
----
-
-## ローカル起動・テスト手順
+Node.js 22 以降で以下を実行します。接続先未設定の開発時は自動的にデモモードで起動します。
 
 ```bash
-npm install
+npm ci
 npm test
 npm run dev
 ```
 
-## Googleスプレッドシート / Slack連携セットアップ（本番運用）
+本番ビルド（接続先未設定の誤配信を防ぐため、デモ配信時のみ `VITE_DEMO=true` を指定します）：
 
-1. Googleスプレッドシートを新規作成し、メニューの **拡張機能 > Apps Script** を開きます。
-2. リポジトリ内の [`gas/Code.gs`](./gas/Code.gs) を貼り付けて保存します。
-3. エディタ上で関数 `setupSheets` を1回実行し、`基本設定` / `マスタ_メンバー` / `マスタ_プロジェクト` / `マスタ_業務区分` / `稼働ログ` シートを自動作成します。
-4. Apps Script の **プロジェクトの設定 > スクリプト プロパティ** に以下を設定します：
-   - `SLACK_WEBHOOK_URL`：通知先チャンネルの Slack Incoming Webhook URL
-   - `ACCESS_KEY`（推奨）：チーム内で共有する任意のパスコード
-5. **デプロイ > 新しいデプロイ > ウェブアプリ** で「次のユーザーとして実行：自分」「アクセスできるユーザー：全員」を選択してデプロイします。
-6. 発行されたURL（および設定した場合はアクセスキー）をアプリの「タグ・連携設定」タブに入力して「保存・同期」を押せば運用開始できます。
+```bash
+npm run build
+```
+
+---
+
+<details>
+<summary><strong>本番セットアップ・日々の管理と引き継ぎ手順（管理者向け）</strong></summary>
+
+### 初期設定と旧版からの移行
+
+フロントとGASは一緒に更新してください。旧版のキー付きリンクと旧APIは使えません。まずシートのコピーとテスト用の通知先で確認します。
+
+1. チームで継続管理できるGoogleアカウントでシートを用意します。更新時は入力を一時停止し、変更前のシートを複製してください。スプレッドシートとApps Scriptのタイムゾーンを東京に設定します。
+2. 「拡張機能」→「Apps Script」で [gas/Code.gs](gas/Code.gs) の内容を貼り付け、保存して `setupSheets` を実行します。シートIDは自動でスクリプトプロパティに入ります。既存の稼働ログはA〜Q列をそのまま使い、R〜X列に見出しを追加します。
+3. 「プロジェクトの設定」のスクリプトプロパティに `ACCESS_KEY`（16文字以上必須）と `SLACK_WEBHOOK_URL` を設定します。「基本設定」シートのチャンネル名は画面表示用で、実際の送信先はWebhookで決まります。
+4. 「マスタ_メンバー」「マスタ_プロジェクト」「マスタ_業務区分」のサンプルをチーム用に置き換えます。IDは重複させず、改名時も変更しません。使わないタグは有効欄を `FALSE` にします。
+5. GASをウェブアプリとして「自分として実行」「全員」でデプロイし、末尾が `/exec` のURLを控えます。更新時は「デプロイを管理」で既存デプロイを新バージョンに切り替えます。
+6. Cloudflare Pages でビルドコマンドを `npm test && npm run build`、出力を `dist` にし、環境変数 `VITE_GAS_ENDPOINT_URL` に手順5のURLを設定します（`VITE_DEMO` と `VITE_BASE` は本番では空）。合言葉とWebhookはビルド環境やリポジトリに入れません。
+7. チームに Pages のURLを案内し、合言葉は別経路で伝えます。
+
+### 日々の管理と引き継ぎ
+
+- シートの編集者は紐づくGASにもアクセスできます。編集権限は管理者に限定し、一般メンバーは必要に応じて閲覧のみにします。原本の列順は変えず、閲覧にはフィルタ表示を使います。
+- 旧申請や別端末からの取消依頼は、管理者がA列の申請IDで全行を確認し、Q列を「取消済」に変更します（手動変更はSlackへ自動通知されません）。
+- W〜X列は申請先頭行の登録・取消通知結果です。「失敗」「結果不明」「処理中」が残ったら、Slackで申請IDを検索し未着分だけ手動共有します。
+- 退任時は合言葉を更新し、シート・GAS・Slackアプリ・Git・Cloudflareの管理権限を確認します。
+
+### 設計上の制約
+
+- 合言葉を知る人は全員の履歴を閲覧でき、任意の名前を選べます。個人認証や給与計算には対応していません。
+- 履歴は初期表示・更新時に全件取得します。件数が大きく増えた場合は月別取得への移行を想定しています。
+
+</details>

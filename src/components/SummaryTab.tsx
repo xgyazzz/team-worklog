@@ -1,86 +1,131 @@
 import { useMemo, useState } from 'react';
-import type { WorklogRecord } from '../types';
+import type { MemberOption, WorklogRecord } from '../types';
 import { formatDurationJapanese, getTodayIsoDate } from '../utils/time';
+import {
+  buildMemberChoices,
+  buildMemberResolver,
+  filterSummaryRecords,
+  groupSummaryRecords,
+  subcategoryKeyFn,
+  type SummaryGroupRow,
+} from '../utils/summary';
 
 interface SummaryTabProps {
   records: WorklogRecord[];
+  members?: MemberOption[];
 }
 
-interface GroupRow {
-  label: string;
-  minutes: number;
-  count: number;
-}
-
-function groupBy(records: WorklogRecord[], keyFn: (r: WorklogRecord) => string): GroupRow[] {
-  const map = new Map<string, GroupRow>();
-  for (const r of records) {
-    const key = keyFn(r) || '未分類';
-    const current = map.get(key) || { label: key, minutes: 0, count: 0 };
-    current.minutes += r.workMinutes;
-    current.count += 1;
-    map.set(key, current);
-  }
-  return Array.from(map.values()).sort((a, b) => b.minutes - a.minutes);
-}
-
-export function SummaryTab({ records }: SummaryTabProps) {
+export function SummaryTab({ records, members = [] }: SummaryTabProps) {
   const [targetMonth, setTargetMonth] = useState<string>(getTodayIsoDate().slice(0, 7));
+  const [selectedMemberKey, setSelectedMemberKey] = useState<string>('ALL');
 
-  const monthRecords = useMemo(
-    () =>
-      records
-        .filter((r) => r.status !== 'cancelled')
-        .filter((r) => (targetMonth ? r.workDate.startsWith(targetMonth) : true)),
-    [records, targetMonth]
+  const memberResolver = useMemo(
+    () => buildMemberResolver(records, members),
+    [records, members]
+  );
+
+  const memberChoices = useMemo(
+    () => buildMemberChoices(records, members, memberResolver),
+    [records, members, memberResolver]
+  );
+
+  const memberNameOverrides = useMemo(
+    () => new Map(members.map((m) => [m.id, m.name])),
+    [members]
+  );
+
+  const effectiveMemberKey = useMemo(() => {
+    if (selectedMemberKey === 'ALL') return 'ALL';
+    return memberChoices.some((c) => c.key === selectedMemberKey) ? selectedMemberKey : 'ALL';
+  }, [selectedMemberKey, memberChoices]);
+
+  const selectedMemberLabel = useMemo(() => {
+    if (effectiveMemberKey === 'ALL') return '';
+    return memberChoices.find((c) => c.key === effectiveMemberKey)?.label || '';
+  }, [effectiveMemberKey, memberChoices]);
+
+  const filteredRecords = useMemo(
+    () => filterSummaryRecords(records, targetMonth, effectiveMemberKey, members, memberResolver),
+    [records, targetMonth, effectiveMemberKey, members, memberResolver]
   );
 
   const totalMinutes = useMemo(
-    () => monthRecords.reduce((sum, r) => sum + r.workMinutes, 0),
-    [monthRecords]
+    () => filteredRecords.reduce((sum, r) => sum + r.workMinutes, 0),
+    [filteredRecords]
   );
 
   const byMember = useMemo(
-    () => groupBy(monthRecords, (r) => r.memberName),
-    [monthRecords]
+    () =>
+      groupSummaryRecords(filteredRecords, (r) => [r.memberId, r.memberName], {
+        labelOverrides: memberNameOverrides,
+        customKeyResolver: memberResolver,
+      }),
+    [filteredRecords, memberNameOverrides, memberResolver]
   );
   const byProject = useMemo(
-    () => groupBy(monthRecords, (r) => r.projectName),
-    [monthRecords]
+    () => groupSummaryRecords(filteredRecords, (r) => [r.projectId, r.projectName]),
+    [filteredRecords]
   );
   const byCategory = useMemo(
-    () => groupBy(monthRecords, (r) => r.categoryName),
-    [monthRecords]
+    () => groupSummaryRecords(filteredRecords, (r) => [r.categoryId, r.categoryName]),
+    [filteredRecords]
+  );
+  const bySubcategory = useMemo(
+    () => groupSummaryRecords(filteredRecords, subcategoryKeyFn),
+    [filteredRecords]
   );
 
-  const renderCard = (title: string, rows: GroupRow[]) => (
+  const renderCard = (
+    title: string,
+    rows: SummaryGroupRow[],
+    options?: { hint?: string; onRowClick?: (row: SummaryGroupRow) => void }
+  ) => (
     <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-      <h3 className="mb-4 text-sm font-bold text-slate-800">{title}</h3>
+      <div className="mb-4 flex items-baseline justify-between gap-2">
+        <h3 className="text-sm font-bold text-slate-800">{title}</h3>
+        {options?.hint && <span className="text-[11px] text-slate-400">{options.hint}</span>}
+      </div>
       {rows.length === 0 ? (
         <p className="text-sm text-slate-400">データがありません。</p>
       ) : (
         <div className="space-y-3">
           {rows.map((row) => {
             const pct = totalMinutes > 0 ? Math.round((row.minutes / totalMinutes) * 100) : 0;
-            return (
-              <div key={row.label}>
-                <div className="mb-1 flex items-baseline justify-between text-sm">
-                  <span className="font-medium text-slate-800">{row.label}</span>
-                  <span className="text-xs text-slate-500">
+            const barWidth = Math.min(100, Math.max(0, pct));
+            const content = (
+              <>
+                <div className="mb-1 flex items-baseline justify-between gap-2 text-sm">
+                  <span className="min-w-0 break-words font-medium text-slate-800">
+                    {row.label}
+                  </span>
+                  <span className="shrink-0 text-xs text-slate-500">
                     <strong className="text-sm text-slate-900">
                       {formatDurationJapanese(row.minutes)}
                     </strong>{' '}
-                    （{row.count}件 / {pct}%）
+                    （{row.count}件 / {barWidth}%）
                   </span>
                 </div>
                 <div className="h-2 overflow-hidden rounded-full bg-slate-100">
                   <div
                     className="h-full rounded-full bg-teal-600 transition-all"
-                    style={{ width: `${Math.max(pct, 2)}%` }}
+                    style={{ width: `${barWidth}%` }}
                   />
                 </div>
-              </div>
+              </>
             );
+            if (options?.onRowClick) {
+              return (
+                <button
+                  key={row.id}
+                  type="button"
+                  onClick={() => options.onRowClick?.(row)}
+                  className="-mx-2 block w-[calc(100%+1rem)] cursor-pointer rounded-lg px-2 py-1 text-left transition hover:bg-teal-50/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
+                >
+                  {content}
+                </button>
+              );
+            }
+            return <div key={row.id}>{content}</div>;
           })}
         </div>
       )}
@@ -90,38 +135,87 @@ export function SummaryTab({ records }: SummaryTabProps) {
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-        <div className="flex items-center gap-3">
-          <label className="text-xs font-medium text-slate-500">集計対象月</label>
-          <input
-            type="month"
-            value={targetMonth}
-            onChange={(e) => setTargetMonth(e.target.value)}
-            className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-sm text-slate-800"
-          />
-          {targetMonth && (
-            <button
-              type="button"
-              onClick={() => setTargetMonth('')}
-              className="text-xs font-medium text-teal-700 hover:underline"
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="flex items-center gap-2.5">
+            <label htmlFor="summary-month" className="text-xs font-medium text-slate-500">
+              集計対象月
+            </label>
+            <input
+              id="summary-month"
+              type="month"
+              value={targetMonth}
+              onChange={(e) => setTargetMonth(e.target.value)}
+              className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-sm text-slate-800"
+            />
+            {targetMonth && (
+              <button
+                type="button"
+                onClick={() => setTargetMonth('')}
+                className="cursor-pointer text-xs font-medium text-teal-700 hover:underline"
+              >
+                全期間表示
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <label htmlFor="summary-member" className="text-xs font-medium text-slate-500">
+              メンバー
+            </label>
+            <select
+              id="summary-member"
+              value={effectiveMemberKey}
+              onChange={(e) => setSelectedMemberKey(e.target.value)}
+              className="h-9 max-w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm text-slate-800"
             >
-              全期間表示
-            </button>
-          )}
+              <option value="ALL">全員（チーム全体）</option>
+              {memberChoices.map((choice) => (
+                <option key={choice.key} value={choice.key}>
+                  {choice.label}
+                </option>
+              ))}
+            </select>
+            {effectiveMemberKey !== 'ALL' && (
+              <button
+                type="button"
+                onClick={() => setSelectedMemberKey('ALL')}
+                className="cursor-pointer text-xs font-medium text-teal-700 hover:underline"
+              >
+                全員に戻す
+              </button>
+            )}
+          </div>
         </div>
+
         <div className="text-right">
-          <div className="text-xs text-slate-500">チーム合計稼働</div>
+          <div className="text-xs text-slate-500">
+            {effectiveMemberKey === 'ALL'
+              ? 'チーム合計稼働'
+              : `${selectedMemberLabel} の合計稼働`}
+          </div>
           <div className="text-2xl font-bold text-teal-700">
             {formatDurationJapanese(totalMinutes)}
           </div>
-          <div className="text-xs text-slate-400">全 {monthRecords.length} 件</div>
+          <div className="text-xs text-slate-400">全 {filteredRecords.length} 件</div>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-        {renderCard('メンバー別', byMember)}
-        {renderCard('プロジェクト別', byProject)}
-        {renderCard('業務区分別', byCategory)}
-      </div>
+      {effectiveMemberKey === 'ALL' ? (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+          {renderCard('メンバー別', byMember, {
+            hint: 'クリックで個人別表示',
+            onRowClick: (row) => setSelectedMemberKey(row.id),
+          })}
+          {renderCard('プロジェクト別', byProject)}
+          {renderCard('業務区分別', byCategory)}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+          {renderCard('プロジェクト別', byProject)}
+          {renderCard('業務区分別', byCategory)}
+          {renderCard('作業詳細（小区分）別', bySubcategory)}
+        </div>
+      )}
     </div>
   );
 }

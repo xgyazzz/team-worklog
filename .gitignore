@@ -20,3 +20,5 @@ secrets/
 .DS_Store
 Thumbs.db
 *.log
+
+*.tsbuildinfo

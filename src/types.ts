@@ -46,6 +46,7 @@ export interface DraftEntry {
   workMinutes: number;
   memo: string;
   artifactUrl: string;
+  acknowledgedOverlapKeys?: string[];
 }
 
 export type RecordStatus = 'active' | 'cancelled';
@@ -67,6 +68,10 @@ export interface WorklogRecord {
   artifactUrl: string;
   dailyNote: string;
   status?: RecordStatus;
+  canCancel?: boolean;
+  projectId?: string;
+  categoryId?: string;
+  subcategoryId?: string;
 }
 
 export interface SubmitPayload {
@@ -75,6 +80,9 @@ export interface SubmitPayload {
   workDate: string;
   dailyNote: string;
   entries: Array<{
+    projectId: string;
+    categoryId: string;
+    subcategoryId: string;
     projectName: string;
     categoryName: string;
     subcategoryName: string;

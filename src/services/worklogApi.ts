@@ -14,89 +14,62 @@ const STORAGE_KEYS = {
   connection: 'team_worklog_connection_v1',
 } as const;
 
-/**
- * チーム共有用ワンクリック接続URL（?endpoint=...&key=...）から接続設定を取り込み、
- * セキュリティのためブラウザのアドレスバーからパラメータを即座に消去する。
- */
-export function absorbConnectionFromUrl(): ConnectionConfig | null {
-  if (typeof window === 'undefined') return null;
-  const params = new URLSearchParams(window.location.search);
-  const endpoint = (params.get('endpoint') || '').trim();
-  const key = (params.get('key') || '').trim();
-  if (!endpoint) return null;
-  if (!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/i.test(endpoint)) {
-    return null;
-  }
-  let resolvedKey = key;
-  if (!resolvedKey) {
-    try {
-      const existingRaw = localStorage.getItem(STORAGE_KEYS.connection);
-      if (existingRaw) {
-        const existing = JSON.parse(existingRaw) as Partial<ConnectionConfig>;
-        if ((existing.endpointUrl || '').trim() === endpoint && existing.accessKey) {
-          resolvedKey = existing.accessKey.trim();
-        }
-      }
-    } catch {
-      // ignore broken localStorage
-    }
-  }
-  const config: ConnectionConfig = { endpointUrl: endpoint, accessKey: resolvedKey };
-  saveConnectionConfig(config);
-  params.delete('endpoint');
-  params.delete('key');
-  const nextQuery = params.toString();
-  const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
-  window.history.replaceState({}, document.title, cleanUrl);
-  return config;
+const endpoint = (import.meta.env.VITE_GAS_ENDPOINT_URL || '').trim();
+const demo = import.meta.env.VITE_DEMO === 'true' || (import.meta.env.DEV && !endpoint);
+const prefix = 'worklog:v2:' + (demo ? 'demo' : endpoint) + ':';
+const memory = new Map<string,string>();
+
+// Blocked browser storage should not prevent use in the current tab.
+export function remember(key: string, value: string) {
+  try {
+    if (value) localStorage.setItem(prefix + key, value);
+    else localStorage.removeItem(prefix + key);
+    memory.delete(key);
+    return true;
+  } catch { memory.set(key, value); return false; }
 }
 
-export function buildShareableConnectUrl(
-  config: ConnectionConfig,
-  includeKey = true
-): string {
-  const base =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}${window.location.pathname}`
-      : 'https://xgyazzz.github.io/team-worklog/';
-  const url = new URL(base);
-  if (config.endpointUrl.trim()) {
-    url.searchParams.set('endpoint', config.endpointUrl.trim());
-  }
-  if (includeKey && config.accessKey.trim()) {
-    url.searchParams.set('key', config.accessKey.trim());
-  }
-  return url.toString();
+export function recall(key: string) {
+  if (memory.has(key)) return memory.get(key)!;
+  try { return localStorage.getItem(prefix + key) || ''; }
+  catch { return ''; }
 }
 
 export function loadConnectionConfig(): ConnectionConfig {
-  const absorbed = absorbConnectionFromUrl();
-  if (absorbed) return absorbed;
-  const envUrl = (import.meta.env.VITE_GAS_ENDPOINT_URL || '').trim();
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.connection);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<ConnectionConfig>;
-      return {
-        endpointUrl: (parsed.endpointUrl ?? envUrl).trim(),
-        accessKey: (parsed.accessKey ?? '').trim(),
-      };
-    }
-  } catch {
-    // ignore broken localStorage
-  }
-  return { endpointUrl: envUrl, accessKey: '' };
+  return { endpointUrl: demo ? '' : endpoint, accessKey: demo ? '' : recall('key') };
 }
 
-export function saveConnectionConfig(config: ConnectionConfig): void {
-  localStorage.setItem(
-    STORAGE_KEYS.connection,
-    JSON.stringify({
-      endpointUrl: config.endpointUrl.trim(),
-      accessKey: config.accessKey.trim(),
-    })
-  );
+export function forgetConnection() {
+  remember('key', '');
+  remember('member', '');
+  try { localStorage.removeItem(STORAGE_KEYS.connection); } catch { /* unavailable */ }
 }
+
+export function validEndpoint(url: string) {
+  return /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url);
+}
+
+async function post<T>(connection: ConnectionConfig, data: object): Promise<T> {
+  if (!validEndpoint(connection.endpointUrl) || connection.endpointUrl !== endpoint || demo) {
+    throw Error('接続先が未設定です。管理者に連絡してください。');
+  }
+  let device = recall('device');
+  if (!device) {
+    device = crypto.randomUUID();
+    remember('device', device);
+  }
+  const response = await fetch(endpoint, {
+    method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ ...data, accessKey: connection.accessKey, device }),
+    redirect: 'follow', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(45000),
+  }).catch(() => { throw Error('通信できません。送信後は一覧を更新し、必要なら同じ内容で再試行してください。'); });
+  if (!response.ok) throw Error('接続エラー HTTP ' + response.status + '。一覧を確認してください。');
+  const result = await response.json().catch(() => { throw Error('応答を確認できません。管理者に連絡してください。'); });
+  if (!result.ok) throw Error(result.error || '処理に失敗しました。');
+  return result;
+}
+
+export function initialDemo() { return demo; }
 
 export function loadLocalMaster(): MasterConfig {
   try {
@@ -149,42 +122,10 @@ export interface BootstrapResponse {
 export async function fetchBootstrapData(
   connection: ConnectionConfig
 ): Promise<BootstrapResponse> {
-  if (!connection.endpointUrl) {
-    return {
-      mode: 'demo',
-      master: loadLocalMaster(),
-      records: loadLocalRecords(),
-    };
-  }
-
-  const url = new URL(connection.endpointUrl);
-  url.searchParams.set('action', 'bootstrap');
-  if (connection.accessKey) {
-    url.searchParams.set('key', connection.accessKey);
-  }
-
-  const res = await fetch(url.toString(), {
-    method: 'GET',
-    redirect: 'follow',
-  });
-  if (!res.ok) {
-    throw new Error(`GAS接続エラー (HTTP ${res.status})`);
-  }
-  const json = (await res.json()) as {
-    ok: boolean;
-    error?: string;
-    master?: MasterConfig;
-    records?: WorklogRecord[];
-  };
-  if (!json.ok) {
-    throw new Error(json.error || 'GASからのデータ取得に失敗しました');
-  }
-
-  return {
-    mode: 'gas',
-    master: json.master || DEFAULT_MASTER_CONFIG,
-    records: json.records || [],
-  };
+  if (demo) return { mode: 'demo', master: loadLocalMaster(), records: loadLocalRecords() };
+  const data = await post<BootstrapResponse>(connection, { action: 'bootstrap' });
+  if (!data.master || !Array.isArray(data.records)) throw Error('接続先のバージョンを確認してください。');
+  return { mode: 'gas', master: data.master, records: data.records };
 }
 
 export interface SubmitResult {
@@ -192,6 +133,8 @@ export interface SubmitResult {
   requestId: string;
   slackPreview: string;
   slackNotified: boolean;
+  notification?: string;
+  alreadyCancelled?: boolean;
   addedRecords: WorklogRecord[];
 }
 
@@ -199,13 +142,9 @@ export async function submitWorklog(
   connection: ConnectionConfig,
   payload: SubmitPayload
 ): Promise<SubmitResult> {
-  if (!connection.endpointUrl) {
+  if (demo) {
     const now = new Date();
-    const requestId = `WL-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(
-      now.getDate()
-    ).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(
-      now.getMinutes()
-    ).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
+    const requestId = 'WL-' + crypto.randomUUID();
     const submittedAt = now.toISOString();
 
     const addedRecords: WorklogRecord[] = payload.entries.map((entry) => ({
@@ -214,6 +153,10 @@ export async function submitWorklog(
       workDate: payload.workDate,
       memberId: payload.memberId,
       memberName: payload.memberName,
+      projectId: entry.projectId,
+      categoryId: entry.categoryId,
+      subcategoryId: entry.subcategoryId,
+      canCancel: true,
       projectName: entry.projectName,
       categoryName: entry.categoryName,
       subcategoryName: entry.subcategoryName,
@@ -240,115 +183,31 @@ export async function submitWorklog(
     };
   }
 
-  // GAS Web App へ text/plain で送信（CORS preflight を回避する定番方式）
-  const clientRequestId =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-
-  const body = JSON.stringify({
-    action: 'submit',
-    accessKey: connection.accessKey || '',
-    clientRequestId,
-    payload,
-  });
-
-  const res = await fetch(connection.endpointUrl, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'text/plain;charset=utf-8',
-    },
-    body,
-    redirect: 'follow',
-  });
-
-  if (!res.ok) {
-    throw new Error(`送信エラー (HTTP ${res.status})`);
+  // Keep only a fingerprint and request ID, not the memo or URL.
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  const key = 'pending:' + Array.from(hash).join('-');
+  const clientRequestId = recall(key) || crypto.randomUUID();
+  remember(key, clientRequestId);
+  const result = await post<SubmitResult>(connection, {action: 'submit', clientRequestId, payload});
+  if (result.requestId !== 'WL-' + clientRequestId || !result.addedRecords?.length) {
+    throw Error('保存結果を確認できません。一覧を確認してください。');
   }
-
-  const json = (await res.json()) as {
-    ok: boolean;
-    error?: string;
-    requestId?: string;
-    slackNotified?: boolean;
-    addedRecords?: WorklogRecord[];
-  };
-
-  if (!json.ok || !json.requestId) {
-    throw new Error(json.error || 'スプレッドシートへの記録に失敗しました');
-  }
-
+  const alreadyCancelled = result.addedRecords.every((r) => r.status === 'cancelled');
+  remember(key, '');
   return {
+    ...result,
     mode: 'gas',
-    requestId: json.requestId,
-    slackPreview: formatSlackMessage(payload, json.requestId),
-    slackNotified: Boolean(json.slackNotified),
-    addedRecords: json.addedRecords || [],
+    alreadyCancelled,
+    slackPreview: formatSlackMessage(payload, result.requestId),
   };
 }
 
-export async function cancelWorklog(
-  connection: ConnectionConfig,
-  requestId: string
-): Promise<{ slackNotified: boolean }> {
-  if (!connection.endpointUrl) {
-    const existing = loadLocalRecords();
-    const updated = existing.map((r) =>
-      r.requestId === requestId ? { ...r, status: 'cancelled' as const } : r
-    );
-    saveLocalRecords(updated);
-    return { slackNotified: false };
+export async function cancelWorklog(connection: ConnectionConfig, requestId: string) {
+  if (demo) {
+    saveLocalRecords(loadLocalRecords().map(r => r.requestId === requestId ? {...r, status:'cancelled'} : r));
+    return 'デモ';
   }
-
-  const res = await fetch(connection.endpointUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({
-      action: 'cancel',
-      accessKey: connection.accessKey || '',
-      requestId,
-    }),
-    redirect: 'follow',
-  });
-  if (!res.ok) {
-    throw new Error(`取り消しエラー (HTTP ${res.status})`);
-  }
-  const json = (await res.json()) as { ok: boolean; error?: string; slackNotified?: boolean };
-  if (!json.ok) {
-    throw new Error(json.error || '申請の取り消しに失敗しました');
-  }
-  return { slackNotified: Boolean(json.slackNotified) };
-}
-
-export async function purgeCancelledWorklog(
-  connection: ConnectionConfig,
-  requestId: string
-): Promise<{ deletedCount: number }> {
-  if (!connection.endpointUrl) {
-    const existing = loadLocalRecords();
-    const filtered = existing.filter(
-      (r) => !(r.requestId === requestId && r.status === 'cancelled')
-    );
-    saveLocalRecords(filtered);
-    return { deletedCount: existing.length - filtered.length };
-  }
-
-  const res = await fetch(connection.endpointUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({
-      action: 'purge',
-      accessKey: connection.accessKey || '',
-      requestId,
-    }),
-    redirect: 'follow',
-  });
-  if (!res.ok) {
-    throw new Error(`完全削除エラー (HTTP ${res.status})`);
-  }
-  const json = (await res.json()) as { ok: boolean; error?: string; deletedCount?: number };
-  if (!json.ok) {
-    throw new Error(json.error || '取消済みデータの完全削除に失敗しました');
-  }
-  return { deletedCount: Number(json.deletedCount) || 0 };
+  const result = await post<{notification:string}>(connection, {action:'cancel', requestId});
+  return result.notification;
 }

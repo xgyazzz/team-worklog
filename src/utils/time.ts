@@ -18,7 +18,7 @@ export function generateTimeOptions(minMinutes: number, maxMinutes: number, step
   return options;
 }
 
-export const START_TIME_OPTIONS = generateTimeOptions(0, 23 * 60 + 55, 5);
+export const START_TIME_OPTIONS = generateTimeOptions(0, 27 * 60 + 55, 5);
 export const END_TIME_OPTIONS = generateTimeOptions(5, 28 * 60, 5);
 export const BREAK_TIME_OPTIONS: TimeOption[] = (() => {
   const list: TimeOption[] = [];
@@ -81,6 +81,10 @@ export function calcWorkMinutes(
   }
   const gross = endMinutes - startMinutes;
   const net = gross - breakMinutes;
+  if (net > 1440 || startMinutes < 0 || endMinutes > 1680 || breakMinutes > 180 ||
+      ![startMinutes, endMinutes, breakMinutes].every(n => Number.isInteger(n) && n % 5 === 0)) {
+    return { valid: false, workMinutes: 0, error: '5分刻みで、実働24時間以内にしてください。' };
+  }
   if (net <= 0) {
     return {
       valid: false,
@@ -95,10 +99,9 @@ export function calcWorkMinutes(
 }
 
 export function getTodayIsoDate(now = new Date()): string {
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(now);
 }
 
 export function getMonthStartIsoDate(isoDate: string): string {

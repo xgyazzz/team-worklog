@@ -7,6 +7,7 @@ import { formatDurationJapanese } from './time';
 export function isSafeHttpUrl(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return true;
+  if (!/^https?:\/\/[^/\s<>]+[^\s<>]*$/i.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'http:' || parsed.protocol === 'https:';
@@ -32,7 +33,7 @@ export function sanitizeSlackText(text: string): string {
 export function sanitizeSpreadsheetCell(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) return '';
-  if (/^[=+\-@\t\r]/.test(trimmed)) {
+  if (/^[＝＋－＠=+\-@\t\r]/.test(trimmed)) {
     return `'${trimmed}`;
   }
   return trimmed;

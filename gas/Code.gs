@@ -1,19 +1,4 @@
-/**
- * Team Worklog - Google Apps Script Backend
- *
- * 【セットアップ手順】
- * 1. 新規Googleスプレッドシートを作成し、「拡張機能 > Apps Script」を開く
- * 2. このファイルの内容を貼り付けて保存する
- * 3. 関数「setupSheets」を1回実行し、必要なシート（基本設定・マスタ・稼働ログ）を自動作成する
- * 4. 「プロジェクトの設定 > スクリプト プロパティ」に以下を追加（任意）：
- *    - SLACK_WEBHOOK_URL : Slack Incoming Webhook URL（設定すると登録時に自動通知）
- *    - ACCESS_KEY        : チーム内共有の簡易アクセスキー（設定すると不正アクセスを拒否）
- * 5. 「デプロイ > 新しいデプロイ > ウェブアプリ」で以下を選択してデプロイ：
- *    - 次のユーザーとして実行: 自分
- *    - アクセスできるユーザー: 全員
- * 6. 発行されたURLをフロントエンドの「タグ・連携設定」画面に入力する
- */
-
+// 初回と更新時にシートから setupSheets を実行。ACCESS_KEY は必須。手順は README を参照。
 const SHEET_NAMES = {
   CONFIG: '基本設定',
   MEMBERS: 'マスタ_メンバー',
@@ -133,165 +118,199 @@ function setupSheets() {
     logSheet.setFrozenRows(1);
     logSheet.autoResizeColumns(1, headers.length);
   }
+  if (logSheet.getMaxColumns() < WIDTH) {
+    logSheet.insertColumnsAfter(logSheet.getMaxColumns(), WIDTH - logSheet.getMaxColumns());
+  }
+    const extra = logSheet.getRange(1, 18, 1, EXTRA_HEADERS.length);
+  if (extra.getValues()[0].join('|') !== EXTRA_HEADERS.join('|')) {
+    if (logSheet.getLastColumn() > 17) throw Error('R列以降に既存データがあります。別シートへ退避してください。');
+    extra.setValues([EXTRA_HEADERS]).setFontWeight('bold').setBackground('#f0fdfa');
+  }
+  PropertiesService.getScriptProperties().setProperty('SPREADSHEET_ID', ss.getId());
 }
 
-function doGet(e) {
-  try {
-    const key = (e && e.parameter && e.parameter.key) || '';
-    if (!verifyAccessKey_(key)) {
-      return jsonResponse_({ ok: false, error: 'アクセスキーが一致しません。' });
-    }
+// Run setupSheets from the bound editor before publishing a new version.
+const EXTRA_HEADERS = ['PJ_ID', '大区分ID', '小区分ID', '端末照合値', '申請照合値', '登録通知', '取消通知'];
+const WIDTH = 17 + EXTRA_HEADERS.length;
 
-    const master = readMasterConfig_();
-    const records = readRecentRecords_(500);
-    return jsonResponse_({ ok: true, master: master, records: records });
-  } catch (err) {
-    return jsonResponse_({ ok: false, error: String(err && err.message ? err.message : err) });
-  }
+function book_() {
+  const id = PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID');
+  require_(id, '管理者が setupSheets を実行してください。');
+  return SpreadsheetApp.openById(id);
+}
+
+function doGet() {
+  return jsonResponse_({ ok: false, error: '最新版のアプリから接続してください。' });
 }
 
 function doPost(e) {
-  const lock = LockService.getScriptLock();
   try {
-    lock.waitLock(15000);
-    const raw = (e && e.postData && e.postData.contents) || '{}';
+    const raw = e && e.postData && e.postData.contents;
+    if (!raw) return failure_('リクエストが空です。');
+    if (raw.length > 100000) return failure_('一度に送る内容を減らしてください。');
     const body = JSON.parse(raw);
-
-    if (!verifyAccessKey_(body.accessKey || '')) {
-      return jsonResponse_({ ok: false, error: 'アクセスキーが一致しません。' });
+    const rawKey = PropertiesService.getScriptProperties().getProperty('ACCESS_KEY');
+    const key = rawKey ? String(rawKey).trim() : '';
+    if (key.length < 16) return failure_('管理者が16文字以上の合言葉を設定してください。');
+    if (key !== String(body.accessKey || '').trim()) return failure_('アクセスキーが一致しません。');
+    if (!uuid_(body.device)) return failure_('ブラウザを更新してください。');
+    const owner = digest_(body.device);
+    const sheet = book_().getSheetByName(SHEET_NAMES.LOGS);
+    if (
+      !sheet ||
+      sheet.getMaxColumns() < WIDTH ||
+      sheet.getRange(1, 18, 1, EXTRA_HEADERS.length).getValues()[0].join('|') !== EXTRA_HEADERS.join('|')
+    ) {
+      return failure_('稼働ログの見出しを確認し、setupSheets を実行してください。');
     }
-
-    if (!checkRateLimit_()) {
-      return jsonResponse_({
-        ok: false,
-        error: '短時間にリクエストが集中しました。少し待ってから再度お試しください。',
-      });
+    if (body.action === 'bootstrap') {
+      return jsonResponse_({ ok: true, master: readMasterConfig_(), records: readRecords_(sheet, owner) });
     }
+    if (body.action !== 'submit' && body.action !== 'cancel') return failure_('操作を確認してください。');
 
-    if (body.action === 'cancel') {
-      return handleCancel_(body.requestId || '');
-    }
-
-    if (body.action === 'purge') {
-      return handlePurge_(body.requestId || '');
-    }
-
-    if (body.action !== 'submit' || !body.payload) {
-      return jsonResponse_({ ok: false, error: '不正なリクエスト形式です。' });
-    }
-
-    const clientToken = String(body.clientRequestId || '').trim();
-    if (clientToken) {
-      const cached = CacheService.getScriptCache().get('idem_' + clientToken);
-      if (cached) {
-        return ContentService.createTextOutput(cached).setMimeType(ContentService.MimeType.JSON);
-      }
-    }
-
-    const payload = body.payload;
-    if (!payload.memberName || !payload.workDate || !Array.isArray(payload.entries) || payload.entries.length === 0) {
-      return jsonResponse_({ ok: false, error: '必須項目が不足しています。' });
-    }
-
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const logSheet = ss.getSheetByName(SHEET_NAMES.LOGS);
-    if (!logSheet) {
-      return jsonResponse_({ ok: false, error: '稼働ログシートが見つかりません。setupSheets() を実行してください。' });
-    }
-
-    const now = new Date();
-    const tz = Session.getScriptTimeZone() || 'Asia/Tokyo';
-    const submittedAt = Utilities.formatDate(now, tz, "yyyy-MM-dd'T'HH:mm:ssXXX");
-    const requestId =
-      'WL-' +
-      Utilities.formatDate(now, tz, 'yyyyMMdd-HHmmss') +
-      '-' +
-      String(Math.floor(Math.random() * 900) + 100);
-
-    const rowsToAppend = [];
-    const addedRecords = [];
-
-    for (let i = 0; i < payload.entries.length; i++) {
-      const entry = payload.entries[i];
-      const workMin = Number(entry.workMinutes) || 0;
-      const breakMin = Number(entry.breakMinutes) || 0;
-      if (workMin <= 0 || workMin > 24 * 60) {
-        return jsonResponse_({ ok: false, error: '実働時間の値が不正です。' });
-      }
-      const safeUrl = sanitizeHttpUrl_(entry.artifactUrl || '');
-
-      rowsToAppend.push([
-        requestId,
-        submittedAt,
-        "'" + String(payload.workDate),
-        sanitizeCell_(payload.memberId || ''),
-        sanitizeCell_(payload.memberName),
-        sanitizeCell_(entry.projectName || ''),
-        sanitizeCell_(entry.categoryName || ''),
-        sanitizeCell_(entry.subcategoryName || ''),
-        "'" + String(entry.startTime || ''),
-        "'" + String(entry.endTime || ''),
-        breakMin,
-        workMin,
-        Math.round((workMin / 60) * 100) / 100,
-        sanitizeCell_(entry.memo || ''),
-        safeUrl,
-        sanitizeCell_(payload.dailyNote || ''),
-        '有効',
-      ]);
-
-      addedRecords.push({
-        requestId: requestId,
-        submittedAt: submittedAt,
-        workDate: String(payload.workDate),
-        memberId: String(payload.memberId || ''),
-        memberName: String(payload.memberName),
-        projectName: String(entry.projectName || ''),
-        categoryName: String(entry.categoryName || ''),
-        subcategoryName: String(entry.subcategoryName || ''),
-        startTime: String(entry.startTime || ''),
-        endTime: String(entry.endTime || ''),
-        breakMinutes: breakMin,
-        workMinutes: workMin,
-        memo: String(entry.memo || ''),
-        artifactUrl: safeUrl,
-        dailyNote: String(payload.dailyNote || ''),
-        status: 'active',
-      });
-    }
-
-    ensureStatusColumnHeader_(logSheet);
-    const startRow = logSheet.getLastRow() + 1;
-    logSheet.getRange(startRow, 1, rowsToAppend.length, rowsToAppend[0].length).setValues(rowsToAppend);
-    SpreadsheetApp.flush();
-
-    const slackNotified = postToSlack_(payload, requestId);
-
-    const responseObj = {
-      ok: true,
-      requestId: requestId,
-      slackNotified: slackNotified,
-      addedRecords: addedRecords,
-    };
-    if (clientToken) {
+    const result = locked_(function () {
+      require_(checkRateLimit_(), '混み合っています。1分後に同じ内容で再試行してください。');
+      return body.action === 'submit' ? submit_(sheet, body, owner) : cancel_(sheet, body.requestId, owner);
+    });
+    // Saving is final. Neither Slack nor a failed status update may turn it into a failed registration.
+    if (result.notify) {
+      let state = '失敗';
       try {
-        CacheService.getScriptCache().put('idem_' + clientToken, JSON.stringify(responseObj), 600);
-      } catch (cacheErr) {
-        // ignore cache quota errors
-      }
+        const webhookUrl = String(PropertiesService.getScriptProperties().getProperty('SLACK_WEBHOOK_URL') || '').trim();
+        if (!webhookUrl) state = '未設定';
+        else if (result.notify()) state = '送信済';
+      } catch (_) { state = '結果不明'; }
+      result.notification = state;
+      try {
+        locked_(function () {
+          const matches = findRows_(sheet, result.requestId);
+          if (matches.length) sheet.getRange(matches[0], result.column).setValue(state);
+        });
+      } catch (_) { console.warn('通知結果を記録できませんでした ' + result.requestId); }
     }
-    return jsonResponse_(responseObj);
+    return jsonResponse_({ok: true, requestId: result.requestId, notification: result.notification,
+      slackNotified: result.notification === '送信済', addedRecords: result.addedRecords});
   } catch (err) {
-    return jsonResponse_({ ok: false, error: String(err && err.message ? err.message : err) });
+    return failure_(err.publicMessage || '処理結果を確認できません。一覧を更新し、必要なら同じ内容で再試行してください。');
+  }
+}
+
+function failure_(message) {
+  return jsonResponse_({ok: false, error: message});
+}
+
+function require_(valid, message) {
+  if (!valid) {
+    const error = Error(message);
+    error.publicMessage = message;
+    throw error;
+  }
+}
+
+function locked_(fn) {
+  const lock = LockService.getScriptLock();
+  require_(lock.tryLock(15000), '混み合っています。少し待ってから再試行してください。');
+  try {
+    const result = fn();
+    SpreadsheetApp.flush();
+    return result;
   } finally {
     lock.releaseLock();
   }
 }
 
-function verifyAccessKey_(provided) {
-  const expected = PropertiesService.getScriptProperties().getProperty('ACCESS_KEY');
-  if (!expected) return true;
-  return String(provided || '') === String(expected);
+function uuid_(value) {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
+function digest_(value) {
+  return Utilities.base64EncodeWebSafe(Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256, value, Utilities.Charset.UTF_8));
+}
+
+function findRows_(sheet, id) {
+  const n = sheet.getLastRow() - 1;
+  if (n < 1) return [];
+  return sheet.getRange(2, 1, n, 1).createTextFinder(id).matchEntireCell(true)
+    .matchCase(true).findAll().map(cell => cell.getRow()).sort((a,b) => a-b);
+}
+
+function active_(list, id) {
+  const rows = list.filter(item => item.id === id && item.active);
+  require_(rows.length === 1, 'マスタが変更されたかIDが重複しています。更新して選び直してください。');
+  return rows[0];
+}
+
+function minutes_(time) {
+  require_(typeof time === 'string' && /^([01]\d|2[0-7]):[0-5][05]$|^28:00$/.test(time), '時刻を確認してください。');
+  return Number(time.slice(0,2)) * 60 + Number(time.slice(3));
+}
+
+function validate_(p, master) {
+  require_(p && typeof p.workDate === 'string' && /^\d{4}-\d\d-\d\d$/.test(p.workDate) &&
+    !isNaN(Date.parse(p.workDate)) && new Date(p.workDate).toISOString().slice(0,10) === p.workDate, '対象日を確認してください。');
+  require_(Array.isArray(p.entries) && p.entries.length > 0 && p.entries.length <= 20, '1回の登録は1〜20件です。');
+  require_(typeof p.dailyNote === 'string' && p.dailyNote.length <= 500, '今日の一言は500文字以内です。');
+  p.memberName = active_(master.members, p.memberId).name;
+  p.entries.forEach(e => {
+    const category = active_(master.categories, e.categoryId);
+    e.projectName = active_(master.projects, e.projectId).name;
+    e.categoryName = category.name;
+    e.subcategoryName = active_(category.subcategories, e.subcategoryId).name;
+    const rest = e.breakMinutes;
+    require_(Number.isInteger(rest) && rest >= 0 && rest <= 180 && rest % 5 === 0, '休憩時間を確認してください。');
+    e.workMinutes = minutes_(e.endTime) - minutes_(e.startTime) - rest;
+    require_(e.workMinutes > 0 && e.workMinutes <= 1440, '実働時間を確認してください。');
+    require_(typeof e.memo === 'string' && e.memo.trim() && e.memo.length <= 1000, '作業メモは1〜1000文字です。');
+    require_(typeof e.artifactUrl === 'string' && e.artifactUrl.length <= 1500 &&
+      e.artifactUrl === sanitizeHttpUrl_(e.artifactUrl), '成果物URLを確認してください。');
+  });
+}
+
+function submit_(sheet, body, owner) {
+  require_(uuid_(body.clientRequestId), '申請IDを確認してください。');
+  const id = 'WL-' + body.clientRequestId;
+  const p = body.payload;
+  const signature = digest_(JSON.stringify(p));
+  const matches = findRows_(sheet, id);
+  if (matches.length) {
+    const rows = matches.map(i => sheet.getRange(i, 1, 1, WIDTH).getValues()[0]);
+    require_(rows.every(row => row[20] === owner && row[21] === signature), '申請IDが重複しています。一覧を確認してください。');
+    return { requestId: id, notification: rows[0][22], addedRecords: recordsFromRows_(rows, owner, sheet) };
+  }
+  validate_(p, readMasterConfig_());
+  const now = Utilities.formatDate(new Date(), 'Asia/Tokyo', "yyyy-MM-dd'T'HH:mm:ssXXX");
+  const rows = p.entries.map((e, index) => [
+    id, now, "'" + p.workDate, sanitizeCell_(p.memberId), sanitizeCell_(p.memberName),
+    sanitizeCell_(e.projectName), sanitizeCell_(e.categoryName), sanitizeCell_(e.subcategoryName),
+    "'" + e.startTime, "'" + e.endTime, e.breakMinutes, e.workMinutes,
+    Math.round(e.workMinutes * 100 / 60) / 100, sanitizeCell_(e.memo), e.artifactUrl,
+    sanitizeCell_(p.dailyNote), '有効', sanitizeCell_(e.projectId), sanitizeCell_(e.categoryId),
+    sanitizeCell_(e.subcategoryId), owner, signature, index === 0 ? '処理中' : '', ''
+  ]);
+  const start = sheet.getLastRow() + 1;
+  const capacity = sheet.getMaxRows();
+  if (start + rows.length - 1 > capacity) sheet.insertRowsAfter(capacity, 500);
+  const range = sheet.getRange(start, 1, rows.length, WIDTH);
+  range.setValues(rows);
+  return {requestId: id, column: 23, notify: () => postToSlack_(p, id),
+    addedRecords: recordsFromRows_(range.getValues(), owner, sheet)};
+}
+
+function cancel_(sheet, id, owner) {
+  require_(typeof id === 'string' && id.startsWith('WL-') && uuid_(id.slice(3)), '旧申請の取消は管理者に依頼してください。');
+  const matches = findRows_(sheet, id);
+  const rows = matches.map(i => sheet.getRange(i, 1, 1, WIDTH).getValues()[0]);
+  require_(rows.length && rows.every(row => row[20] === owner), '登録したブラウザから取り消してください。');
+  if (rows.every(row => row[16] === '取消済')) return {requestId: id, notification: rows[0][23]};
+  const activePairs = matches
+    .map((rowNum, idx) => ({ rowNum, row: rows[idx] }))
+    .filter(item => item.row[16] !== '取消済');
+  const activeRecords = recordsFromRows_(activePairs.map(item => item.row), owner, sheet);
+  sheet.getRange(matches[0], 24).setValue('処理中');
+  sheet.getRangeList(activePairs.map(item => 'Q' + item.rowNum)).setValue('取消済');
+  return {requestId: id, column: 24, notify: () => postCancelToSlack_(activeRecords[0].memberName,
+    activeRecords[0].workDate, activeRecords.reduce((sum,r) => sum + r.workMinutes, 0), activePairs.length, id)};
 }
 
 function checkRateLimit_() {
@@ -310,7 +329,7 @@ function checkRateLimit_() {
 function sanitizeCell_(val) {
   const s = String(val || '').trim();
   if (!s) return '';
-  if (/^[=+\-@\t\r]/.test(s)) {
+  if (/^[＝＋－＠=+\-@\t\r]/.test(s)) {
     return "'" + s;
   }
   return s;
@@ -319,7 +338,7 @@ function sanitizeCell_(val) {
 function sanitizeHttpUrl_(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
-  if (/^https?:\/\/\S+$/i.test(s)) {
+  if (/^https?:\/\/[^/\s<>]+[^\s<>]*$/i.test(s)) {
     return s;
   }
   return '';
@@ -329,6 +348,7 @@ function sanitizeSlackText_(text) {
   return String(text || '')
     .replace(/<!(channel|here|everyone)>/gi, '[$1]')
     .replace(/@(channel|here|everyone)\b/gi, '[@]$1')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .trim();
 }
 
@@ -341,7 +361,7 @@ function formatDurationJa_(minutes) {
 }
 
 function postToSlack_(payload, requestId) {
-  const webhookUrl = PropertiesService.getScriptProperties().getProperty('SLACK_WEBHOOK_URL');
+  const webhookUrl = String(PropertiesService.getScriptProperties().getProperty('SLACK_WEBHOOK_URL') || '').trim();
   if (!webhookUrl) return false;
 
   const memberName = sanitizeSlackText_(payload.memberName);
@@ -379,7 +399,7 @@ function postToSlack_(payload, requestId) {
     ];
     const url = sanitizeHttpUrl_(e.artifactUrl);
     if (url) {
-      detailLines.push(url);
+      detailLines.push(sanitizeSlackText_(url));
     }
 
     fields.push({
@@ -434,138 +454,8 @@ function postToSlack_(payload, requestId) {
   return res.getResponseCode() >= 200 && res.getResponseCode() < 300;
 }
 
-function ensureStatusColumnHeader_(logSheet) {
-  if (logSheet.getLastColumn() < 17 || String(logSheet.getRange(1, 17).getValue() || '').trim() === '') {
-    logSheet.getRange(1, 17).setValue('ステータス');
-  }
-}
-
-function handleCancel_(requestId) {
-  const targetId = String(requestId || '').trim();
-  if (!targetId) {
-    return jsonResponse_({ ok: false, error: '申請IDが指定されていません。' });
-  }
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const logSheet = ss.getSheetByName(SHEET_NAMES.LOGS);
-  if (!logSheet || logSheet.getLastRow() < 2) {
-    return jsonResponse_({ ok: false, error: '対象の稼働ログが見つかりません。' });
-  }
-  ensureStatusColumnHeader_(logSheet);
-
-  const lastRow = logSheet.getLastRow();
-  const values = logSheet.getRange(2, 1, lastRow - 1, 17).getValues();
-  const tz = Session.getScriptTimeZone() || 'Asia/Tokyo';
-  let updatedCount = 0;
-  let memberName = '';
-  let workDate = '';
-  let totalMinutes = 0;
-
-  for (let i = 0; i < values.length; i++) {
-    if (String(values[i][0] || '').trim() === targetId) {
-      logSheet.getRange(i + 2, 17).setValue('取消済');
-      updatedCount++;
-      if (!memberName) memberName = String(values[i][4] || '');
-      if (!workDate) {
-        const rawDate = values[i][2];
-        workDate =
-          rawDate instanceof Date ? Utilities.formatDate(rawDate, tz, 'yyyy-MM-dd') : String(rawDate || '');
-      }
-      totalMinutes += Number(values[i][11]) || 0;
-    }
-  }
-
-  if (updatedCount === 0) {
-    return jsonResponse_({ ok: false, error: '指定された申請IDが見つかりません。' });
-  }
-
-  SpreadsheetApp.flush();
-  const slackNotified = postCancelToSlack_(memberName, workDate, totalMinutes, updatedCount, targetId);
-  return jsonResponse_({ ok: true, updatedCount: updatedCount, slackNotified: slackNotified });
-}
-
-function handlePurge_(requestId) {
-  const targetId = String(requestId || '').trim();
-  if (!targetId) {
-    return jsonResponse_({ ok: false, error: '申請IDが指定されていません。' });
-  }
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const logSheet = ss.getSheetByName(SHEET_NAMES.LOGS);
-  if (!logSheet || logSheet.getLastRow() < 2) {
-    return jsonResponse_({ ok: false, error: '対象の稼働ログが見つかりません。' });
-  }
-  ensureStatusColumnHeader_(logSheet);
-
-  const lastRow = logSheet.getLastRow();
-  const values = logSheet.getRange(2, 1, lastRow - 1, 17).getValues();
-  const ssTz = ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone() || 'Asia/Tokyo';
-  let deletedCount = 0;
-  let memberName = '';
-  let workDate = '';
-  let totalMinutes = 0;
-
-  for (let i = values.length - 1; i >= 0; i--) {
-    const id = String(values[i][0] || '').trim();
-    const status = String(values[i][16] || '').trim();
-    if (id === targetId && status === '取消済') {
-      if (!memberName) memberName = String(values[i][4] || '');
-      if (!workDate) {
-        const rawDate = values[i][2];
-        workDate =
-          rawDate instanceof Date ? Utilities.formatDate(rawDate, ssTz, 'yyyy-MM-dd') : String(rawDate || '');
-      }
-      totalMinutes += Number(values[i][11]) || 0;
-      logSheet.deleteRow(i + 2);
-      deletedCount++;
-    }
-  }
-
-  if (deletedCount === 0) {
-    return jsonResponse_({
-      ok: false,
-      error: '完全削除できる「取消済」の行が見つかりません（先に「取り消し」を実行してください）。',
-    });
-  }
-
-  SpreadsheetApp.flush();
-  postPurgeToSlack_(memberName, workDate, totalMinutes, deletedCount, targetId);
-  return jsonResponse_({ ok: true, deletedCount: deletedCount });
-}
-
-function postPurgeToSlack_(memberName, workDate, totalMinutes, count, requestId) {
-  const webhookUrl = PropertiesService.getScriptProperties().getProperty('SLACK_WEBHOOK_URL');
-  if (!webhookUrl) return false;
-
-  const hoursStr = (Math.round((totalMinutes / 60) * 100) / 100).toFixed(2);
-  const slackPayload = {
-    attachments: [
-      {
-        fallback: '【完全削除】' + sanitizeSlackText_(memberName) + '（' + workDate + '）',
-        color: '#64748b',
-        fields: [
-          { title: '氏名（完全削除）', value: sanitizeSlackText_(memberName), short: true },
-          { title: '日付', value: workDate, short: true },
-          {
-            title: '削除した取消済データ',
-            value: hoursStr + 'h（' + formatDurationJa_(totalMinutes) + ' / ' + count + '件）',
-            short: false,
-          },
-        ],
-        footer: '完全削除済み 申請ID: ' + requestId,
-      },
-    ],
-  };
-
-  const res = UrlFetchApp.fetch(webhookUrl, {
-    method: 'post',
-    contentType: 'application/json',
-    payload: JSON.stringify(slackPayload),
-    muteHttpExceptions: true,
-  });
-  return res.getResponseCode() >= 200 && res.getResponseCode() < 300;
-}
-
 function postCancelToSlack_(memberName, workDate, totalMinutes, count, requestId) {
-  const webhookUrl = PropertiesService.getScriptProperties().getProperty('SLACK_WEBHOOK_URL');
+  const webhookUrl = String(PropertiesService.getScriptProperties().getProperty('SLACK_WEBHOOK_URL') || '').trim();
   if (!webhookUrl) return false;
 
   const hoursStr = (Math.round((totalMinutes / 60) * 100) / 100).toFixed(2);
@@ -598,7 +488,7 @@ function postCancelToSlack_(memberName, workDate, totalMinutes, count, requestId
 }
 
 function readMasterConfig_() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ss = book_();
   const cfg = {
     appTitle: 'Team Worklog 稼働管理',
     slackChannelLabel: '#worklog',
@@ -657,7 +547,7 @@ function readMasterConfig_() {
       });
   }
 
-  const catMap = {};
+  const catMap = Object.create(null);
   const catOrder = [];
   const catSheet = ss.getSheetByName(SHEET_NAMES.CATEGORIES);
   if (catSheet && catSheet.getLastRow() >= 2) {
@@ -706,21 +596,20 @@ function readMasterConfig_() {
   };
 }
 
-function readRecentRecords_(limit) {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const logSheet = ss.getSheetByName(SHEET_NAMES.LOGS);
-  if (!logSheet || logSheet.getLastRow() < 2) return [];
+function readRecords_(sheet, owner) {
+  const count = sheet.getLastRow() - 1;
+  if (count < 1) return [];
+  return recordsFromRows_(sheet.getRange(2, 1, count, WIDTH).getValues(), owner, sheet);
+}
 
-  const totalRows = logSheet.getLastRow() - 1;
-  const count = Math.min(totalRows, limit);
-  const startRow = logSheet.getLastRow() - count + 1;
-  const colCount = Math.max(logSheet.getLastColumn(), 17);
-  const values = logSheet.getRange(startRow, 1, count, colCount).getValues();
-  const tz = Session.getScriptTimeZone() || 'Asia/Tokyo';
-  const ssTz = ss.getSpreadsheetTimeZone() || tz;
-
+function recordsFromRows_(values, owner, sheet) {
+  const ssTz = sheet.getParent().getSpreadsheetTimeZone();
+  const tz = 'Asia/Tokyo';
+  const isDate_ = function (val) {
+    return val instanceof Date || Object.prototype.toString.call(val) === '[object Date]';
+  };
   const formatCellTime_ = function (val) {
-    if (val instanceof Date) {
+    if (isDate_(val)) {
       return Utilities.formatDate(val, ssTz, 'HH:mm');
     }
     return String(val || '').replace(/^'/, '');
@@ -729,16 +618,21 @@ function readRecentRecords_(limit) {
   const result = [];
   for (let i = values.length - 1; i >= 0; i--) {
     const r = values[i];
+    if (!r[0]) continue;
     const rawSubmitted = r[1];
     const submittedAt =
-      rawSubmitted instanceof Date
+      isDate_(rawSubmitted)
         ? Utilities.formatDate(rawSubmitted, tz, "yyyy-MM-dd'T'HH:mm:ssXXX")
         : String(rawSubmitted || '');
     const rawDate = r[2];
     const workDate =
-      rawDate instanceof Date ? Utilities.formatDate(rawDate, ssTz, 'yyyy-MM-dd') : String(rawDate || '');
+      isDate_(rawDate) ? Utilities.formatDate(rawDate, ssTz, 'yyyy-MM-dd') : String(rawDate || '').replace(/^'/, '');
     const statusRaw = String(r[16] || '').trim();
     result.push({
+      canCancel: r[20] === owner,
+      projectId: String(r[17] || ''),
+      categoryId: String(r[18] || ''),
+      subcategoryId: String(r[19] || ''),
       requestId: String(r[0] || ''),
       submittedAt: submittedAt,
       workDate: workDate,
