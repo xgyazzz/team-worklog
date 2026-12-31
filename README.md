@@ -3,13 +3,15 @@
 少人数チーム向けに、**「誰が・どのテーマに・何時間取り組んだか」をスマホやPCから1分ほどで記録・共有できる** サーバーレス稼働登録＆集計Webアプリです。  
 月額固定費0円・クレカ登録不要・非エンジニアでもスプレッドシートだけでマスタ編集や原本管理ができる設計にしています。
 
+> **公開版について**：本リポジトリは、小規模チーム向けに構築・運用している稼働登録システムをもとに、先方の了承を得て固有名詞・業務固有の項目・実データ・認証情報（合言葉・Slack Webhook URL・接続先エンドポイント）をすべて取り除き、汎用化した公開版です。
+
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-0f766e?style=for-the-badge)](https://xgyazzz.github.io/team-worklog/)
 ![React](https://img.shields.io/badge/React-19-20232a?style=flat-square&logo=react)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178c6?style=flat-square&logo=typescript&logoColor=white)
 ![Vite](https://img.shields.io/badge/Vite-6-646cff?style=flat-square&logo=vite&logoColor=white)
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind%20CSS-4-06b6d4?style=flat-square&logo=tailwindcss&logoColor=white)
 ![Google Apps Script](https://img.shields.io/badge/GAS-Google%20Sheets-34a853?style=flat-square&logo=google-sheets&logoColor=white)
-![Vitest](https://img.shields.io/badge/Tests-35%20passed-16a34a?style=flat-square&logo=vitest&logoColor=white)
+![Vitest](https://img.shields.io/badge/Tests-43%20passed-16a34a?style=flat-square&logo=vitest&logoColor=white)
 
 ---
 
@@ -85,7 +87,7 @@ flowchart LR
    - ブラウザごとに生成した端末UUIDの SHA-256 ハッシュを照合値として保存し、アプリ上からの取り消しは登録した端末のみに限定しています。
    - スプレッドシートの数式インジェクション対策（先頭 `= + - @` のエスケープ）、成果物URLの `http/https` 限定、Slackメンション（`@channel` 等）の無害化、`_headers` による `CSP` / `Referrer-Policy: no-referrer` / `X-Robots-Tag: noindex` を実装しています。
 5. **自動テスト**
-   - Vitest により、時刻計算・サニタイズ・集計ロジック・履歴フィルタ・APIクライアント・GASモックの計 **35テスト** を整備し、ビルドおよびGitHub Actionsのデプロイ前に自動実行しています。
+   - Vitest により、時刻計算・サニタイズ・重複判定・集計ロジック・履歴フィルタ・APIクライアント・GASモックの計 **43テスト** を整備し、ビルドおよびGitHub Actionsのデプロイ前に自動実行しています。
 
 ---
 
